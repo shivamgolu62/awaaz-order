@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Awaaz-Order</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="view-split" data-view="split">
+  <header class="app-header" role="banner">
+    <div class="brand">
+      <h1 class="brand-title">Awaaz-Order</h1>
+      <p class="brand-subtitle">Wired Dual-Display Street Food System</p>
+    </div>
+    <nav class="view-switcher" aria-label="View switcher">
+      <a href="/" data-view="split" class="view-link" aria-current="page">Split Demo (/)</a>
+      <a href="/customer" data-view="customer" class="view-link">Customer Kiosk (/customer)</a>
+      <a href="/vendor" data-view="vendor" class="view-link">Vendor Board (/vendor)</a>
+    </nav>
+    <div class="header-right">
+      <span class="ws-badge" id="wsBadge" data-state="connecting" aria-live="polite">
+        <span class="ws-dot" aria-hidden="true"></span>
+        <span id="wsBadgeText">Connecting…</span>
+      </span>
+      <button id="speechMuteToggle" class="icon-btn" type="button" aria-pressed="false" aria-label="Toggle spoken reply">🔊 Voice</button>
+      <button id="chimeMuteToggle" class="icon-btn" type="button" aria-pressed="false" aria-label="Toggle order chime">🔔 Chime</button>
+    </div>
+    <div class="key-banner" id="keyBanner" role="status">Loading status…</div>
+  </header>
+
+  <main class="app-main" id="appMain">
+    <!-- CUSTOMER PANEL -->
+    <section class="panel panel-customer" id="customerPanel" aria-label="Customer kiosk">
+      <div class="panel-scroll">
+        <!-- Voice hero -->
+        <section class="voice-hero" aria-labelledby="voiceHeroTitle">
+          <h2 id="voiceHeroTitle" class="section-title">Voice Order</h2>
+          <div class="mic-row">
+            <button id="micBtn" class="mic-btn" type="button" aria-pressed="false" aria-label="Push to talk">
+              <span class="mic-icon" aria-hidden="true">🎤</span>
+              <span class="mic-label">Push to Talk</span>
+            </button>
+            <div class="mic-controls">
+              <label class="field-label" for="langSelect">Language</label>
+              <select id="langSelect" class="select">
+                <option value="hi-IN">Hindi / Hinglish (hi-IN)</option>
+                <option value="en-IN">English (en-IN)</option>
+              </select>
+              <p id="speechSupportNote" class="muted small"></p>
+            </div>
+          </div>
+          <div class="transcript-box">
+            <label class="field-label" for="transcriptInput">Live transcript</label>
+            <textarea id="transcriptInput" class="textarea" rows="2" placeholder="Type or simulate voice order…"></textarea>
+            <div class="row gap-sm">
+              <button id="parseBtn" class="btn btn-primary" type="button">Parse Voice</button>
+              <button id="clearTranscriptBtn" class="btn btn-ghost" type="button">Clear</button>
+            </div>
+          </div>
+          <div class="demo-grid" aria-label="Demo voice inputs">
+            <button class="demo-btn" type="button" data-demo="0">1. Do half paneer momo + chai, parcel</button>
+            <button class="demo-btn" type="button" data-demo="1">2. Ek samosa + do pani puri, dine in</button>
+            <button class="demo-btn" type="button" data-demo="2">3. Ek paneer momo hata do</button>
+            <button class="demo-btn" type="button" data-demo="3">4. Ek paneer dena (disambiguate)</button>
+            <button class="demo-btn" type="button" data-demo="4">5. Ek pizza + burger (unknown)</button>
+          </div>
+        </section>
+
+        <!-- Assistant reply -->
+        <section class="assistant-bubble" id="assistantBubble" aria-live="polite">
+          <span class="assistant-avatar" aria-hidden="true">🤖</span>
+          <p id="assistantText" class="assistant-text">Namaste! Mic dabao ya demo button try karo.</p>
+        </section>
+
+        <!-- Unknown item alert -->
+        <div id="unknownAlert" class="alert alert-amber" role="alert" hidden>
+          <strong>Menu mein nahi mila:</strong>
+          <span id="unknownAlertText"></span>
+        </div>
+
+        <!-- Menu -->
+        <section class="menu-section" aria-labelledby="menuTitle">
+          <div class="section-head">
+            <h2 id="menuTitle" class="section-title">Menu</h2>
+            <div class="category-tabs" id="categoryTabs" role="tablist" aria-label="Menu categories"></div>
+          </div>
+          <div id="menuGrid" class="menu-grid" aria-live="polite"></div>
+        </section>
+
+        <!-- Cart -->
+        <section class="cart-section" aria-labelledby="cartTitle">
+          <div class="section-head">
+            <h2 id="cartTitle" class="section-title">Cart</h2>
+            <div class="order-type-toggle" role="group" aria-label="Order type">
+              <button id="orderTypeDineIn" class="toggle-btn" type="button" aria-pressed="true">Dine In</button>
+              <button id="orderTypeParcel" class="toggle-btn" type="button" aria-pressed="false">Parcel</button>
+            </div>
+          </div>
+          <div id="cartList" class="cart-list" aria-live="polite"></div>
+          <div class="cart-total-row">
+            <span class="cart-total-label">Total</span>
+            <span class="cart-total-value" id="cartTotal">₹0</span>
+          </div>
+          <button id="confirmOrderBtn" class="btn btn-confirm btn-block" type="button" disabled>Confirm Order (₹0)</button>
+        </section>
+      </div>
+    </section>
+
+    <!-- VENDOR PANEL -->
+    <section class="panel panel-vendor" id="vendorPanel" aria-label="Vendor order board">
+      <div class="panel-scroll">
+        <section class="stats-strip" aria-labelledby="statsTitle">
+          <h2 id="statsTitle" class="sr-only">Daily accounting</h2>
+          <div class="stat-card">
+            <span class="stat-label">Total Orders</span>
+            <span class="stat-value" id="statTotalOrders">0</span>
+          </div>
+          <div class="stat-card stat-upi">
+            <span class="stat-label">UPI Collected (₹)</span>
+            <span class="stat-value" id="statUpi">0</span>
+          </div>
+          <div class="stat-card stat-cash">
+            <span class="stat-label">Cash Collected (₹)</span>
+            <span class="stat-value" id="statCash">0</span>
+          </div>
+          <div class="stat-card stat-pending">
+            <span class="stat-label">Pending Cash Due (₹)</span>
+            <span class="stat-value" id="statPending">0</span>
+          </div>
+        </section>
+
+        <section class="quick-cash-bar" aria-labelledby="quickCashTitle">
+          <h2 id="quickCashTitle" class="section-title small">Quick Cash Walk-Up</h2>
+          <div class="row gap-sm">
+            <button id="quickCash10" class="btn btn-cash" type="button">+₹10 Walk-Up</button>
+            <button id="quickCash20" class="btn btn-cash" type="button">+₹20 Walk-Up</button>
+          </div>
+        </section>
+
+        <section class="order-queue" aria-labelledby="activeQueueTitle">
+          <h2 id="activeQueueTitle" class="section-title">Active Order Queue</h2>
+          <div id="activeOrders" class="order-cards" aria-live="polite"></div>
+          <p id="activeEmpty" class="empty-state">No active orders yet.</p>
+        </section>
+
+        <details class="completed-block" id="completedBlock">
+          <summary class="section-title small">Completed Orders (<span id="completedCount">0</span>)</summary>
+          <div id="completedOrders" class="completed-list"></div>
+        </details>
+
+        <section class="consent-panel" aria-labelledby="consentTitle">
+          <div class="consent-head">
+            <h2 id="consentTitle" class="section-title small">Optional AI Voice Training Consent</h2>
+            <label class="switch" for="consentToggle">
+              <input type="checkbox" id="consentToggle" aria-checked="false" />
+              <span class="slider" aria-hidden="true"></span>
+            </label>
+          </div>
+          <p class="muted small">Strict Vendor Opt-In Only — Anonymized</p>
+          <details id="consentLogsDetails" class="consent-logs" hidden>
+            <summary>Preview consented voice logs (<span id="consentLogsCount">0</span>)</summary>
+            <ul id="consentLogsList" class="consent-logs-list"></ul>
+          </details>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- Disambiguation Modal -->
+  <div class="modal-backdrop" id="disambigBackdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="disambigTitle">
+      <h3 id="disambigTitle">Which one did you mean?</h3>
+      <p class="muted">Tap an item to add it to the cart.</p>
+      <div id="disambigCards" class="disambig-cards"></div>
+      <button id="disambigCancel" class="btn btn-ghost btn-block" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <!-- Payment Modal -->
+  <div class="modal-backdrop" id="paymentBackdrop" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="paymentTitle">
+      <h3 id="paymentTitle">Confirm &amp; Pay</h3>
+      <p class="muted">Total: <strong id="paymentTotal">₹0</strong></p>
+      <div class="payment-methods" id="paymentMethods">
+        <button id="payUpiBtn" class="btn btn-method" type="button">Online UPI</button>
+        <button id="payCashBtn" class="btn btn-method" type="button">Cash</button>
+      </div>
+      <div id="upiView" class="upi-view" hidden>
+        <p class="muted small">Pay exact amount via UPI:</p>
+        <code id="upiString" class="upi-string"></code>
+        <button id="copyUpiBtn" class="btn btn-ghost btn-sm" type="button">Copy</button>
+        <div class="qr-wrap" aria-label="UPI QR code">
+          <svg id="qrSvg" viewBox="0 0 250 250" role="img" aria-label="UPI QR code"></svg>
+        </div>
+        <button id="simulateUpiBtn" class="btn btn-success btn-block" type="button">Simulate UPI Payment Verified</button>
+      </div>
+      <div id="cashView" class="cash-view" hidden>
+        <p class="muted">Pay at the counter after ordering.</p>
+      </div>
+      <button id="paymentCancel" class="btn btn-ghost btn-block" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <!-- Token Screen -->
+  <div class="modal-backdrop" id="tokenBackdrop" hidden>
+    <div class="modal modal-token" role="dialog" aria-modal="true" aria-labelledby="tokenTitle">
+      <p class="token-eyebrow">Order Placed</p>
+      <h3 id="tokenTitle" class="sr-only">Token confirmation</h3>
+      <div class="token-number" id="tokenNumber">#00</div>
+      <div class="token-badge" id="tokenBadge">PAID</div>
+      <p id="tokenMessage" class="token-message"></p>
+      <button id="newOrderBtn" class="btn btn-primary btn-block" type="button">Start New Order</button>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
