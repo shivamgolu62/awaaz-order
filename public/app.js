@@ -77,25 +77,26 @@ async function api(method, path, body) {
   return json;
 }
 
-function cartKey(line) { return line.id + "::" + line.portion; }
-
 function findMenuItem(id) { return state.menu.find((m) => m.id === id) || null; }
+
+function priceForPortion(item, portion) {
+  if (!item) return 0;
+  if (portion === "half" && typeof item.halfPrice === "number") return item.halfPrice;
+  return item.price;
+}
 
 function cartTotal() {
   return state.cart.reduce((sum, line) => {
-    const item = findMenuItem(line.id);
-    const price = line.portion === "half" && item && typeof item.halfPrice === "number"
-      ? item.halfPrice : (item ? item.price : 0);
-    return sum + price * line.qty;
+    return sum + priceForPortion(findMenuItem(line.id), line.portion) * line.qty;
   }, 0);
+}
+
+function cartCount() {
+  return state.cart.reduce((sum, line) => sum + line.qty, 0);
 }
 
 function cartToPayload() {
   return state.cart.map((l) => ({ id: l.id, qty: l.qty, portion: l.portion }));
-}
-
-function syncCartLine(line) {
-  // ensure price consistency not needed; prices come from menu
 }
 
 /* ------------------------------ Rendering ------------------------------ */
@@ -135,46 +136,91 @@ function renderCategories() {
   });
 }
 
+/* --- Menu: every portion is a clearly labelled row (Full ₹X / Half ₹Y) --- */
+
+/* --- Menu: every portion is a clearly labelled price pill (never a bare stepper) --- */
+/* Dual-priced items: "Full ₹60" / "Half ₹40" pills morphing into "Full ₹60  − 1 +".
+   Single-priced items: one "Add ₹30" pill morphing into "− 1 +". */
+
+function portionRowHtml(item, portion, price, qty, hasHalf) {
+  const label = hasHalf ? (portion === "half" ? "Half" : "Full") : "Add";
+  const name = item.name;
+
+  if (qty <= 0) {
+    return `
+      <div class="portion-row" data-portion="${portion}" data-id="${escapeAttr(item.id)}">
+        <button type="button" class="portion-hit" data-add="${escapeAttr(item.id)}" data-portion="${portion}"
+                aria-label="Add ${escapeAttr(label)} ${escapeAttr(name)} for ${rupees(price)}">
+          <span class="portion-label">${label}</span>
+          <span class="portion-price">${rupees(price)}</span>
+          <span class="portion-add" aria-hidden="true">+</span>
+        </button>
+      </div>`;
+  }
+
+  // already in the cart -> saffron-tinted stepper
+  const head = hasHalf
+    ? `<span class="portion-label">${label}</span><span class="portion-price">${rupees(price)}</span>`
+    : "";
+  return `
+    <div class="portion-row active" data-portion="${portion}" data-id="${escapeAttr(item.id)}">
+      ${head}
+      <span class="stepper">
+        <button type="button" class="qty-btn" data-dec="${escapeAttr(item.id)}" data-portion="${portion}"
+                aria-label="Remove one ${escapeAttr(label)} ${escapeAttr(name)}">−</button>
+        <span class="qty-badge" aria-label="${label} quantity">${qty}</span>
+        <button type="button" class="qty-btn" data-inc="${escapeAttr(item.id)}" data-portion="${portion}"
+                aria-label="Add one ${escapeAttr(label)} ${escapeAttr(name)}">+</button>
+      </span>
+    </div>`;
+}
+
 function renderMenu() {
   const grid = $("menuGrid");
   if (!grid) return;
   grid.innerHTML = "";
   const items = state.menu.filter((m) => state.selectedCategory === "All" || m.category === state.selectedCategory);
   items.forEach((item) => {
-    const card = document.createElement("div");
-    card.className = "menu-card";
+    const card = document.createElement("article");
+
     const lineFull = state.cart.find((l) => l.id === item.id && l.portion === "full");
     const lineHalf = state.cart.find((l) => l.id === item.id && l.portion === "half");
     const qtyFull = lineFull ? lineFull.qty : 0;
     const qtyHalf = lineHalf ? lineHalf.qty : 0;
+    const inCartQty = qtyFull + qtyHalf;
+
+    card.className = "menu-card" + (inCartQty > 0 ? " in-cart" : "");
 
     card.innerHTML = `
-      <div class="menu-card-emoji" aria-hidden="true">${item.emoji}</div>
-      <div class="menu-card-name">${escapeHtml(item.name)}</div>
-      <div class="menu-card-hindi">${escapeHtml(item.hindiName)}</div>
-      <div class="menu-card-price">Full ₹${item.price}${item.halfPrice != null ? " · Half ₹" + item.halfPrice : ""}</div>
-      <div class="menu-card-actions">
-        <button type="button" class="qty-btn" data-action="dec-full" data-id="${item.id}" aria-label="Remove full ${escapeAttr(item.name)}">−</button>
-        <span class="qty-badge" aria-label="Full quantity">${qtyFull}</span>
-        <button type="button" class="qty-btn" data-action="inc-full" data-id="${item.id}" aria-label="Add full ${escapeAttr(item.name)}">+</button>
-        ${item.halfPrice != null ? `
-        <button type="button" class="qty-btn" data-action="dec-half" data-id="${item.id}" aria-label="Remove half ${escapeAttr(item.name)}">−</button>
-        <span class="qty-badge" aria-label="Half quantity">${qtyHalf}</span>
-        <button type="button" class="qty-btn" data-action="inc-half" data-id="${item.id}" aria-label="Add half ${escapeAttr(item.name)}">+</button>
-        ` : ""}
+      <div class="menu-card-top">
+        <span class="food-badge" aria-hidden="true">${item.emoji}</span>
+        <div class="menu-card-text">
+          <h3 class="menu-card-name">${escapeHtml(item.name)}</h3>
+          <p class="menu-card-hindi">${escapeHtml(item.hindiName)}</p>
+        </div>
+        ${inCartQty > 0 ? `<span class="card-qty-badge" aria-label="${inCartQty} in cart">${inCartQty}</span>` : ""}
+      </div>
+      <div class="portion-rows">
+        ${portionRowHtml(item, "full", item.price, qtyFull, item.halfPrice != null)}
+        ${item.halfPrice != null ? portionRowHtml(item, "half", item.halfPrice, qtyHalf, true) : ""}
       </div>
     `;
     grid.appendChild(card);
   });
 
-  grid.querySelectorAll("[data-action]").forEach((btn) => {
+  grid.querySelectorAll("[data-add]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const id = btn.getAttribute("data-id");
-      const action = btn.getAttribute("data-action");
-      if (action === "inc-full") adjustCart(id, "full", +1);
-      else if (action === "dec-full") adjustCart(id, "full", -1);
-      else if (action === "inc-half") adjustCart(id, "half", +1);
-      else if (action === "dec-half") adjustCart(id, "half", -1);
+      adjustCart(btn.getAttribute("data-add"), btn.getAttribute("data-portion"), +1);
+    });
+  });
+  grid.querySelectorAll("[data-inc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      adjustCart(btn.getAttribute("data-inc"), btn.getAttribute("data-portion"), +1);
+    });
+  });
+  grid.querySelectorAll("[data-dec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      adjustCart(btn.getAttribute("data-dec"), btn.getAttribute("data-portion"), -1);
     });
   });
 }
@@ -184,11 +230,9 @@ function adjustCart(id, portion, delta) {
   if (delta > 0) {
     if (idx >= 0) state.cart[idx].qty = Math.min(99, state.cart[idx].qty + 1);
     else state.cart.push({ id, qty: 1, portion });
-  } else {
-    if (idx >= 0) {
-      state.cart[idx].qty -= 1;
-      if (state.cart[idx].qty <= 0) state.cart.splice(idx, 1);
-    }
+  } else if (idx >= 0) {
+    state.cart[idx].qty -= 1;
+    if (state.cart[idx].qty <= 0) state.cart.splice(idx, 1);
   }
   renderCart();
   renderMenu();
@@ -196,58 +240,76 @@ function adjustCart(id, portion, delta) {
 
 function renderCart() {
   const list = $("cartList");
-  if (!list) return;
-  list.innerHTML = "";
-  if (state.cart.length === 0) {
-    const p = document.createElement("p");
-    p.className = "empty-state";
-    p.textContent = "Cart is empty. Use voice or tap menu items.";
-    list.appendChild(p);
-  } else {
-    state.cart.forEach((line, i) => {
-      const item = findMenuItem(line.id);
-      const price = line.portion === "half" && item && typeof item.halfPrice === "number" ? item.halfPrice : (item ? item.price : 0);
-      const row = document.createElement("div");
-      row.className = "cart-line";
-      const portionLabel = line.portion === "half" ? (item && item.category === "Beverages" ? "Half" : "Half Plate") : "Full";
-      row.innerHTML = `
-        <div>
-          <div class="cart-line-name">${escapeHtml(item ? item.name : line.id)} <span class="muted">(${portionLabel})</span></div>
-          <div class="cart-line-meta">${escapeHtml(item ? item.hindiName : "")}</div>
-        </div>
-        <div class="cart-line-controls">
-          <button type="button" class="qty-btn" data-cart-dec="${i}" aria-label="Decrease">−</button>
-          <span class="qty-badge">${line.qty}</span>
-          <button type="button" class="qty-btn" data-cart-inc="${i}" aria-label="Increase">+</button>
-        </div>
-        <div class="cart-line-total">${rupees(price * line.qty)}</div>
-      `;
-      list.appendChild(row);
-    });
-    list.querySelectorAll("[data-cart-inc]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const i = Number(b.getAttribute("data-cart-inc"));
-        state.cart[i].qty = Math.min(99, state.cart[i].qty + 1);
-        renderCart(); renderMenu();
+  if (list) {
+    list.innerHTML = "";
+    if (state.cart.length === 0) {
+      const p = document.createElement("p");
+      p.className = "empty-state";
+      p.textContent = "Cart is empty. Use voice or tap a menu portion.";
+      list.appendChild(p);
+    } else {
+      state.cart.forEach((line, i) => {
+        const item = findMenuItem(line.id);
+        const price = priceForPortion(item, line.portion);
+        const portionLabel = line.portion === "half"
+          ? (item && item.category === "Beverages" ? "Half" : "Half Plate")
+          : "Full";
+        const row = document.createElement("div");
+        row.className = "cart-line";
+        row.innerHTML = `
+          <div>
+            <div class="cart-line-name">${escapeHtml(item ? item.name : line.id)} <span class="muted">(${portionLabel})</span></div>
+            <div class="cart-line-meta">${escapeHtml(item ? item.hindiName : "")}</div>
+          </div>
+          <div class="cart-line-controls">
+            <button type="button" class="qty-btn" data-cart-dec="${i}" aria-label="Decrease ${escapeAttr(item ? item.name : line.id)}">−</button>
+            <span class="qty-badge">${line.qty}</span>
+            <button type="button" class="qty-btn" data-cart-inc="${i}" aria-label="Increase ${escapeAttr(item ? item.name : line.id)}">+</button>
+          </div>
+          <div class="cart-line-total">${rupees(price * line.qty)}</div>
+        `;
+        list.appendChild(row);
       });
-    });
-    list.querySelectorAll("[data-cart-dec]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const i = Number(b.getAttribute("data-cart-dec"));
-        state.cart[i].qty -= 1;
-        if (state.cart[i].qty <= 0) state.cart.splice(i, 1);
-        renderCart(); renderMenu();
+      list.querySelectorAll("[data-cart-inc]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const i = Number(b.getAttribute("data-cart-inc"));
+          state.cart[i].qty = Math.min(99, state.cart[i].qty + 1);
+          renderCart(); renderMenu();
+        });
       });
-    });
+      list.querySelectorAll("[data-cart-dec]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const i = Number(b.getAttribute("data-cart-dec"));
+          state.cart[i].qty -= 1;
+          if (state.cart[i].qty <= 0) state.cart.splice(i, 1);
+          renderCart(); renderMenu();
+        });
+      });
+    }
   }
 
   const total = cartTotal();
-  $("cartTotal").textContent = rupees(total);
+  const count = cartCount();
+
+  const bar = $("cartBar");
+  if (bar) bar.classList.toggle("has-items", state.cart.length > 0);
+
+  const totalEl = $("cartTotal");
+  if (totalEl) totalEl.textContent = rupees(total);
+
+  const countEl = $("cartBarCount");
+  if (countEl) countEl.textContent = count === 1 ? "1 item" : count + " items";
+
   const confirm = $("confirmOrderBtn");
-  confirm.disabled = state.cart.length === 0;
-  confirm.textContent = `Confirm Order (${rupees(total)})`;
-  $("orderTypeDineIn").setAttribute("aria-pressed", state.orderType === "DINE_IN" ? "true" : "false");
-  $("orderTypeParcel").setAttribute("aria-pressed", state.orderType === "PARCEL" ? "true" : "false");
+  if (confirm) {
+    confirm.disabled = state.cart.length === 0;
+    confirm.textContent = `Review & Pay ${rupees(total)} →`;
+  }
+
+  const dine = $("orderTypeDineIn");
+  const parcel = $("orderTypeParcel");
+  if (dine) dine.setAttribute("aria-pressed", state.orderType === "DINE_IN" ? "true" : "false");
+  if (parcel) parcel.setAttribute("aria-pressed", state.orderType === "PARCEL" ? "true" : "false");
 }
 
 function setOrderType(type) {
@@ -257,31 +319,94 @@ function setOrderType(type) {
 
 function escapeHtml(s) {
   return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, String.fromCharCode(38) + "amp;")
+    .replace(/</g, String.fromCharCode(38) + "lt;")
+    .replace(/>/g, String.fromCharCode(38) + "gt;")
+    .replace(/"/g, String.fromCharCode(38) + "quot;");
 }
 function escapeAttr(s) { return escapeHtml(s); }
 
 /* ------------------------------ Assistant reply ------------------------------ */
 
 function setAssistant(text) {
-  $("assistantText").textContent = text || "";
+  const el = $("assistantText");
+  if (el) el.textContent = text || "";
   speak(text);
+}
+
+/* ------------------------------ Spoken voice selection ------------------------------ */
+/* Prefer a female Indian voice (Hindi / Indian English). When the machine has none
+   installed we fall back to the best FEMALE voice that does exist, and we always
+   speak with the voice's OWN language — forcing lang="hi-IN" on an en-US voice is
+   what makes browser speech sound robotic. */
+
+const FEMALE_INDIAN_VOICE_PATTERNS = [
+  /swara/i,   // Microsoft Swara — Hindi (India), female
+  /neerja/i,  // Microsoft Neerja — English (India), female
+  /heera/i,   // Microsoft Heera — Hindi (India), female
+  /kalpana/i, // Microsoft Kalpana — female Indian voice
+  /priya/i,   // female Indian voice
+  /lekha/i,   // Microsoft Lekha — Odia (India), female
+  /raveena/i, // female Indian voice
+  /google[^a-z]*(हिन्दी|hindi)/i // Google Hindi — female
+];
+const MALE_INDIAN_NAME = /hemant|madhur|ravi|prabhat/i;
+const FEMALE_VOICE_NAME = /female|zira|samantha|victoria|karen|moira|tessa|fiona|serena|allison|ava|joanna|salli|kimberly|linda|heather|aria|jenny|sonia|libby|susan/i;
+
+function pickVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  for (const pattern of FEMALE_INDIAN_VOICE_PATTERNS) {
+    const v = voices.find((x) => pattern.test(x.name));
+    if (v) return v;
+  }
+  const indian = voices.filter((v) => /-IN$/i.test(v.lang));
+  const femaleIndian = indian.find((v) => !MALE_INDIAN_NAME.test(v.name));
+  if (femaleIndian) return femaleIndian;
+  const female = voices.find((v) => FEMALE_VOICE_NAME.test(v.name));
+  if (female) return female;
+  if (indian.length) return indian[0];
+  return voices[0];
+}
+
+function voiceLabel() {
+  const v = pickVoice();
+  if (!v) return "system default";
+  return v.name.replace(/\s*\(.*\)\s*$/, "").trim();
+}
+
+function updateVoiceNote() {
+  const note = $("speechSupportNote");
+  if (!note) return;
+  const supported = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const base = supported
+    ? "Tap the mic, speak, then it parses automatically."
+    : "Web Speech API not available in this browser — use text input or demo chips.";
+  note.textContent = base + " Voice: " + voiceLabel() + ".";
+  note.title = "Spoken replies prefer a female Indian voice (Swara / Neerja / Heera). "
+    + "On Windows: Settings > Time & language > Speech > Manage voices > Add voices, "
+    + "then add Hindi (India) or English (India) for a natural Indian female voice.";
 }
 
 function speak(text) {
   if (state.mutedSpeech) return;
   if (!("speechSynthesis" in window)) return;
+  const t = String(text || "").trim();
+  if (!t) return;
   try {
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const hi = voices.find((v) => /hi/i.test(v.lang));
-    if (hi) u.voice = hi;
-    u.lang = hi ? hi.lang : "hi-IN";
-    u.rate = 1.0;
+    const u = new SpeechSynthesisUtterance(t);
+    const voice = pickVoice();
+    if (voice) {
+      u.voice = voice;
+      u.lang = voice.lang; // never force a language the voice does not support
+    } else {
+      u.lang = "en-IN";
+    }
+    u.rate = 0.95;
+    u.pitch = 1.0;
+    u.volume = 1.0;
     window.speechSynthesis.speak(u);
   } catch (e) { /* ignore */ }
 }
@@ -294,7 +419,8 @@ async function runParse(transcript) {
     toast("Please type or speak an order first.", "error");
     return;
   }
-  $("assistantText").textContent = "Parsing…";
+  const at = $("assistantText");
+  if (at) at.textContent = "Parsing…";
   try {
     const res = await api("POST", "/api/parse-voice", {
       transcript: t,
@@ -320,27 +446,40 @@ async function runParse(transcript) {
     }
 
     setAssistant(res.spokenReply);
-    if (res.needsDisambiguation) {
-      // still speak the prompt
-    }
   } catch (err) {
     toast(err.message || "Parse failed", "error");
     setAssistant("Maaf kijiye, network error. Phir try karein.");
   }
 }
 
+let unknownTimer = null;
+
 function showUnknownAlert(items) {
   const el = $("unknownAlert");
-  $("unknownAlertText").textContent = items.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(", ");
+  const txt = $("unknownAlertText");
+  if (!el) return;
+  if (txt) txt.textContent = items.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(", ");
   el.hidden = false;
+  // restart the slide-in without touching layout
+  el.classList.remove("pop");
+  void el.offsetWidth;
+  el.classList.add("pop");
+  if (unknownTimer) clearTimeout(unknownTimer);
+  unknownTimer = setTimeout(hideUnknownAlert, 6000);
 }
-function hideUnknownAlert() { $("unknownAlert").hidden = true; }
+
+function hideUnknownAlert() {
+  if (unknownTimer) { clearTimeout(unknownTimer); unknownTimer = null; }
+  const el = $("unknownAlert");
+  if (el) el.hidden = true;
+}
 
 /* ------------------------------ Disambiguation modal ------------------------------ */
 
 function openDisambiguation() {
   const backdrop = $("disambigBackdrop");
   const cards = $("disambigCards");
+  if (!backdrop || !cards) return;
   cards.innerHTML = "";
   if (!state.disambigOptions.length) {
     closeDisambiguation();
@@ -356,9 +495,9 @@ function openDisambiguation() {
       <div class="info">
         <div class="name">${escapeHtml(item.name)}</div>
         <div class="hindi">${escapeHtml(item.hindiName)}</div>
-        <div class="price">₹${item.price}${item.halfPrice != null ? " · Half ₹" + item.halfPrice : ""}</div>
+        <div class="price">Full ₹${item.price}${item.halfPrice != null ? " · Half ₹" + item.halfPrice : ""}</div>
       </div>
-      ${item.halfPrice != null ? `<button type="button" class="half-action" data-half="${item.id}">Half ₹${item.halfPrice}</button>` : ""}
+      ${item.halfPrice != null ? `<button type="button" class="half-action" data-half="${escapeAttr(item.id)}">Half ₹${item.halfPrice}</button>` : ""}
     `;
     const add = (portion) => {
       adjustCart(item.id, portion, +1);
@@ -381,43 +520,107 @@ function openDisambiguation() {
   backdrop.hidden = false;
   trapFocus(backdrop);
 }
-function closeDisambiguation() { $("disambigBackdrop").hidden = true; }
+
+function closeDisambiguation() {
+  const backdrop = $("disambigBackdrop");
+  if (!backdrop) return;
+  releaseTrap(backdrop);
+  backdrop.hidden = true;
+}
 
 /* ------------------------------ Payment flow ------------------------------ */
 
+function renderPaymentReview() {
+  const box = $("paymentCartReview");
+  if (!box) return;
+  box.innerHTML = "";
+  if (state.cart.length === 0) {
+    const p = document.createElement("p");
+    p.className = "empty-state";
+    p.textContent = "Cart is empty.";
+    box.appendChild(p);
+    return;
+  }
+  state.cart.forEach((line, i) => {
+    const item = findMenuItem(line.id);
+    const price = priceForPortion(item, line.portion);
+    const portionLabel = line.portion === "half" ? "Half" : "Full";
+    const row = document.createElement("div");
+    row.className = "review-line";
+    row.innerHTML = `
+      <span class="review-name"><span class="review-qty">${line.qty}×</span> ${escapeHtml(item ? item.name : line.id)} <em>${portionLabel}</em></span>
+      <span class="review-line-actions">
+        <button type="button" class="qty-btn" data-review-dec="${i}" aria-label="Decrease ${escapeAttr(item ? item.name : line.id)}">−</button>
+        <span class="review-line-total">${rupees(price * line.qty)}</span>
+        <button type="button" class="qty-btn" data-review-inc="${i}" aria-label="Increase ${escapeAttr(item ? item.name : line.id)}">+</button>
+      </span>
+    `;
+    box.appendChild(row);
+  });
+  box.querySelectorAll("[data-review-inc]").forEach((b) => {
+    b.addEventListener("click", () => editReviewLine(Number(b.getAttribute("data-review-inc")), +1));
+  });
+  box.querySelectorAll("[data-review-dec]").forEach((b) => {
+    b.addEventListener("click", () => editReviewLine(Number(b.getAttribute("data-review-dec")), -1));
+  });
+}
+
+/* Quick +/- inside the bill, while the payment modal stays open */
+function editReviewLine(i, delta) {
+  const line = state.cart[i];
+  if (!line) return;
+  if (delta > 0) {
+    adjustCart(line.id, line.portion, +1);
+  } else {
+    line.qty -= 1;
+    if (line.qty <= 0) state.cart.splice(i, 1);
+    renderCart();
+    renderMenu();
+  }
+  if (state.cart.length === 0) {
+    closePayment();
+    toast("Cart is empty — add something first", "error");
+    return;
+  }
+  renderPaymentReview();
+  syncPaymentAmount();
+}
+
+/* Exact locked total: chip, UPI URI and QR always follow the live cart */
+function syncPaymentAmount() {
+  const total = cartTotal();
+  const chip = $("paymentTotal");
+  if (chip) chip.textContent = rupees(total);
+  const upi = `upi://pay?pa=awaazorder@upi&pn=AwaazOrderStall&am=${total}&cu=INR`;
+  const s = $("upiString");
+  if (s) s.textContent = upi;
+  renderQr($("qrSvg"), upi);
+}
+
 function openPayment() {
   if (state.cart.length === 0) return;
-  const total = cartTotal();
-  $("paymentTotal").textContent = rupees(total);
-  $("upiString").textContent = `upi://pay?pa=awaazorder@upi&pn=AwaazOrderStall&am=${total}&cu=INR`;
-  renderQr($("qrSvg"), `upi://pay?pa=awaazorder@upi&pn=AwaazOrderStall&am=${total}&cu=INR`);
+  renderPaymentReview();
+  syncPaymentAmount();
   $("upiView").hidden = true;
   $("cashView").hidden = true;
   $("paymentMethods").hidden = false;
   $("paymentBackdrop").hidden = false;
   trapFocus($("paymentBackdrop"));
 }
-function closePayment() { $("paymentBackdrop").hidden = true; }
 
-$("payUpiBtn").addEventListener("click", () => {
-  $("paymentMethods").hidden = true;
-  $("upiView").hidden = false;
-});
-$("payCashBtn").addEventListener("click", async () => {
-  await submitOrder("CASH");
-});
-$("simulateUpiBtn").addEventListener("click", async () => {
-  await submitOrder("UPI");
-});
-$("paymentCancel").addEventListener("click", closePayment);
-$("copyUpiBtn").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("upiString").textContent);
-    toast("UPI string copied", "success");
-  } catch (e) {
-    toast("Copy not supported in this browser", "error");
-  }
-});
+function closePayment() {
+  const backdrop = $("paymentBackdrop");
+  if (!backdrop) return;
+  releaseTrap(backdrop);
+  backdrop.hidden = true;
+}
+
+function closeToken() {
+  const backdrop = $("tokenBackdrop");
+  if (!backdrop) return;
+  releaseTrap(backdrop);
+  backdrop.hidden = true;
+}
 
 async function submitOrder(method) {
   if (state.submitting) return;
@@ -448,36 +651,51 @@ async function submitOrder(method) {
 }
 
 function showToken(order) {
-  $("tokenNumber").textContent = order.token;
+  const num = $("tokenNumber");
+  if (num) num.textContent = order.token;
+
+  const isPaid = order.paymentStatus === "PAID";
   const badge = $("tokenBadge");
-  badge.className = "token-badge " + (order.paymentStatus === "PAID" ? "paid" : "due");
-  badge.textContent = order.paymentStatus === "PAID"
-    ? "UPI PAID"
-    : `CASH DUE — PAY ${rupees(order.totalAmount)} AT COUNTER`;
-  $("tokenMessage").textContent = order.paymentStatus === "PAID"
-    ? "Show this token at the counter. Payment verified."
-    : "Pay cash at the counter, then collect your order.";
+  if (badge) {
+    badge.className = "token-badge " + (isPaid ? "paid" : "due");
+    badge.textContent = isPaid ? "UPI PAID" : `CASH DUE — PAY ${rupees(order.totalAmount)} AT COUNTER`;
+  }
+
+  const check = $("tokenCheck");
+  if (check) check.hidden = !isPaid;
+
+  const msg = $("tokenMessage");
+  if (msg) {
+    msg.textContent = isPaid
+      ? "Show this token at the counter. Payment verified."
+      : "Pay cash at the counter, then collect your order.";
+  }
+
+  const items = $("tokenItems");
+  if (items) {
+    items.innerHTML = "";
+    (order.items || []).forEach((it) => {
+      const li = document.createElement("li");
+      li.innerHTML = `
+        <span class="tok-qty">${it.qty}×</span>
+        <span>${escapeHtml(it.name)}${it.portion === "half" ? " (Half)" : ""}</span>
+        <span class="tok-line-total">${rupees(it.lineTotal != null ? it.lineTotal : it.unitPrice * it.qty)}</span>
+      `;
+      items.appendChild(li);
+    });
+  }
+
   $("tokenBackdrop").hidden = false;
   trapFocus($("tokenBackdrop"));
-  speak(`Token number ${order.token.replace("#", "")}. ${order.paymentStatus === "PAID" ? "UPI paid." : "Cash due at counter."}`);
+  speak(`Token number ${String(order.token).replace("#", "")}. ${isPaid ? "UPI paid." : "Cash due at counter."}`);
 }
-
-$("newOrderBtn").addEventListener("click", () => {
-  $("tokenBackdrop").hidden = true;
-  state.cart = [];
-  state.lastTranscript = "";
-  state.orderType = "DINE_IN";
-  renderCart();
-  renderMenu();
-});
 
 /* ------------------------------ QR (deterministic visual) ------------------------------ */
 
 function renderQr(svg, payload) {
+  if (!svg) return;
   const size = 25;
   const cell = 10;
-  const margin = 0;
-  // Build a 2D matrix
   const m = [];
   for (let r = 0; r < size; r++) { m[r] = []; for (let c = 0; c < size; c++) m[r][c] = false; }
 
@@ -494,13 +712,11 @@ function renderQr(svg, payload) {
   setFinder(0, size - 7);
   setFinder(size - 7, 0);
 
-  // Timing patterns
   for (let i = 8; i < size - 8; i++) {
     m[6][i] = i % 2 === 0;
     m[i][6] = i % 2 === 0;
   }
 
-  // Data modules from payload hash
   let hash = 0;
   for (let i = 0; i < payload.length; i++) {
     hash = ((hash << 5) - hash + payload.charCodeAt(i)) | 0;
@@ -510,14 +726,6 @@ function renderQr(svg, payload) {
 
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
-      if (m[r][c] !== false && (r < 9 && (c < 9 || c >= size - 8)) || (r >= size - 8 && c < 9)) {
-        // keep finder/separator zones
-      }
-    }
-  }
-  // Fill remaining with pseudo-random data, avoiding finder zones
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
       const inFinder = (r < 9 && c < 9) || (r < 9 && c >= size - 8) || (r >= size - 8 && c < 9);
       const onTiming = r === 6 || c === 6;
       if (inFinder || onTiming) continue;
@@ -525,7 +733,6 @@ function renderQr(svg, payload) {
     }
   }
 
-  // Render SVG
   const total = size * cell;
   let rects = "";
   for (let r = 0; r < size; r++) {
@@ -543,10 +750,30 @@ function renderQr(svg, payload) {
 
 function renderStats(stats) {
   if (!stats) return;
-  $("statTotalOrders").textContent = stats.totalOrders;
-  $("statUpi").textContent = stats.upiCollected;
-  $("statCash").textContent = stats.cashCollected;
-  $("statPending").textContent = stats.pendingCashDue;
+  const set = (id, value) => {
+    const el = $(id);
+    if (el) el.textContent = value;
+  };
+  set("statTotalOrders", stats.totalOrders);
+  set("statUpi", stats.upiCollected);
+  set("statCash", stats.cashCollected);
+  set("statPending", stats.pendingCashDue);
+}
+
+function orderTypeTag(orderType) {
+  if (orderType === "PARCEL") return "PARCEL";
+  if (orderType === "WALK_UP") return "WALK-UP";
+  return "DINE-IN";
+}
+
+function elapsedLabel(ms) {
+  if (!isFinite(ms) || ms < 0) return "";
+  if (ms < 45000) return "just now";
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 60) return minutes + "m ago";
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m ago` : `${hours}h ago`;
 }
 
 function renderOrders(stateData) {
@@ -556,82 +783,119 @@ function renderOrders(stateData) {
 
   const container = $("activeOrders");
   const empty = $("activeEmpty");
-  container.innerHTML = "";
-  if (active.length === 0) empty.hidden = false;
-  else empty.hidden = true;
+  if (container) container.innerHTML = "";
+  if (empty) empty.hidden = active.length !== 0;
+
+  const countEl = $("activeCount");
+  if (countEl) countEl.textContent = active.length;
+
+  const now = Date.now();
 
   active.forEach((order) => {
-    const card = document.createElement("div");
     const isPaid = order.paymentStatus === "PAID";
+    const card = document.createElement("article");
     card.className = "order-card " + (isPaid ? "paid" : "cashdue");
+
     const itemsHtml = (order.items || []).map((it) => {
-      const portion = it.portion === "half" ? " (Half)" : "";
-      return `<li>${it.qty} × ${escapeHtml(it.name)}${portion}</li>`;
+      const half = it.portion === "half" ? " <em>Half</em>" : "";
+      return `<span class="item-chip"><b>${it.qty}×</b> ${escapeHtml(it.name)}${half}</span>`;
     }).join("");
+
+    const since = Date.parse(order.createdAt);
+
     card.innerHTML = `
-      <div class="order-card-head">
+      <div class="order-head-bar">
         <span class="order-token">${escapeHtml(order.token)}</span>
-        <span class="order-type-tag">${escapeHtml(order.orderType)}</span>
-        ${!isPaid ? `<span class="collect-badge">COLLECT ${rupees(order.totalAmount)} CASH</span>` : ""}
+        <span class="order-type-tag">${escapeHtml(orderTypeTag(order.orderType))}</span>
+        ${isPaid
+          ? `<span class="upi-pill">${order.paymentMethod === "CASH" ? "CASH PAID" : "UPI PAID"}</span>`
+          : `<span class="collect-pill">COLLECT ${rupees(order.totalAmount)} CASH</span>`}
       </div>
-      <ul class="order-items-list">${itemsHtml}</ul>
-      <div class="order-amount">${rupees(order.totalAmount)}</div>
-      <div class="order-card-actions">
-        ${!isPaid ? `<button type="button" class="btn btn-success btn-sm" data-markpaid="${order.id}">Cash Received (Mark Paid)</button>` : ""}
-        <button type="button" class="btn btn-ghost btn-sm" data-complete="${order.id}">Handed Over / Done</button>
+      <div class="order-body">
+        <div class="order-items">${itemsHtml}</div>
+        <div class="order-foot">
+          <span class="order-amount">${rupees(order.totalAmount)}</span>
+          <span class="order-elapsed" data-since="${isNaN(since) ? 0 : since}">${elapsedLabel(isNaN(since) ? 0 : now - since)}</span>
+        </div>
+        <div class="order-card-actions">
+          ${isPaid
+            ? `<button type="button" class="kds-btn kds-btn-done" data-complete="${escapeAttr(order.id)}">Handed Over / Done ✓</button>`
+            : `<button type="button" class="kds-btn kds-btn-paid" data-markpaid="${escapeAttr(order.id)}">Cash Received (Mark Paid)</button>
+               <button type="button" class="kds-btn kds-btn-ghost" data-complete="${escapeAttr(order.id)}">Done</button>`}
+        </div>
       </div>
     `;
     container.appendChild(card);
   });
 
-  container.querySelectorAll("[data-markpaid]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const id = b.getAttribute("data-markpaid");
-      b.disabled = true;
-      try {
-        await api("POST", `/api/orders/${id}/mark-paid`);
-        toast("Marked paid", "success");
-      } catch (e) { toast(e.message, "error"); }
-      finally { b.disabled = false; }
+  if (container) {
+    container.querySelectorAll("[data-markpaid]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const id = b.getAttribute("data-markpaid");
+        b.disabled = true;
+        try {
+          await api("POST", `/api/orders/${id}/mark-paid`);
+          toast("Marked paid — hand over the order", "success");
+        } catch (e) { toast(e.message, "error"); }
+        finally { b.disabled = false; }
+      });
     });
-  });
-  container.querySelectorAll("[data-complete]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const id = b.getAttribute("data-complete");
-      b.disabled = true;
-      try {
-        await api("POST", `/api/orders/${id}/complete`);
-        toast("Order completed", "success");
-      } catch (e) { toast(e.message, "error"); }
-      finally { b.disabled = false; }
+    container.querySelectorAll("[data-complete]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const id = b.getAttribute("data-complete");
+        b.disabled = true;
+        try {
+          await api("POST", `/api/orders/${id}/complete`);
+          toast("Order completed", "success");
+        } catch (e) { toast(e.message, "error"); }
+        finally { b.disabled = false; }
+      });
     });
-  });
+  }
 
   const completedContainer = $("completedOrders");
-  completedContainer.innerHTML = "";
-  completed.forEach((order) => {
-    const line = document.createElement("div");
-    line.className = "completed-line";
-    line.innerHTML = `<span>${escapeHtml(order.token)} · ${escapeHtml(order.orderType)}</span><span>${rupees(order.totalAmount)}</span>`;
-    completedContainer.appendChild(line);
-  });
-  $("completedCount").textContent = completed.length;
+  if (completedContainer) {
+    completedContainer.innerHTML = "";
+    completed.forEach((order) => {
+      const line = document.createElement("div");
+      line.className = "completed-line";
+      line.innerHTML = `<span><strong>${escapeHtml(order.token)}</strong> · ${escapeHtml(orderTypeTag(order.orderType))}</span><span>${rupees(order.totalAmount)}</span>`;
+      completedContainer.appendChild(line);
+    });
+  }
+  const completedCount = $("completedCount");
+  if (completedCount) completedCount.textContent = completed.length;
 }
+
+/* Keep ticket age live without re-rendering the whole queue */
+setInterval(() => {
+  const now = Date.now();
+  $$(".order-elapsed").forEach((el) => {
+    const since = Number(el.getAttribute("data-since"));
+    if (!since) return;
+    el.textContent = elapsedLabel(now - since);
+  });
+}, 20000);
 
 function renderConsent(stateData) {
   const toggle = $("consentToggle");
+  if (!toggle) return;
   toggle.checked = !!stateData.voiceDataOptIn;
   toggle.setAttribute("aria-checked", stateData.voiceDataOptIn ? "true" : "false");
   const details = $("consentLogsDetails");
   const logs = stateData.consentedVoiceLogs || [];
-  $("consentLogsCount").textContent = logs.length;
-  if (stateData.voiceDataOptIn) {
-    details.hidden = false;
-  } else {
-    details.hidden = true;
-    details.open = false;
+  const logsCount = $("consentLogsCount");
+  if (logsCount) logsCount.textContent = logs.length;
+  if (details) {
+    if (stateData.voiceDataOptIn) {
+      details.hidden = false;
+    } else {
+      details.hidden = true;
+      details.open = false;
+    }
   }
   const list = $("consentLogsList");
+  if (!list) return;
   list.innerHTML = "";
   logs.forEach((log) => {
     const li = document.createElement("li");
@@ -647,9 +911,9 @@ function renderConsent(stateData) {
 function updateWsBadge() {
   const badge = $("wsBadge");
   const text = $("wsBadgeText");
-  badge.setAttribute("data-state", state.wsState);
+  if (badge) badge.setAttribute("data-state", state.wsState);
+  if (!text) return;
   if (state.wsState === "connected") text.textContent = "Wired Sync: Connected";
-  else if (state.wsState === "connecting") text.textContent = "Reconnecting…";
   else text.textContent = "Reconnecting…";
 }
 
@@ -695,7 +959,6 @@ function scheduleReconnect() {
 }
 
 function handleStateSync(data) {
-  // Chime for newly arrived active orders
   const incomingActive = (data.orders || []).filter((o) => o.status === "ACTIVE");
   const newIds = incomingActive.filter((o) => !state.seenOrderIds.has(o.id)).map((o) => o.id);
   if (!state.firstSnapshot && newIds.length > 0) {
@@ -744,11 +1007,19 @@ function playChime() {
 
 /* ------------------------------ Speech recognition ------------------------------ */
 
+function setRecognitionLang(lang) {
+  state.recognitionLang = lang;
+  if (state.recognition) state.recognition.lang = lang;
+  const hi = $("langHi");
+  const en = $("langEn");
+  if (hi) hi.setAttribute("aria-pressed", lang === "hi-IN" ? "true" : "false");
+  if (en) en.setAttribute("aria-pressed", lang === "en-IN" ? "true" : "false");
+}
+
 function setupRecognition() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const note = $("speechSupportNote");
   if (!SR) {
-    if (note) note.textContent = "Web Speech API not available in this browser — use text input or demo buttons.";
+    updateVoiceNote();
     const mic = $("micBtn");
     if (mic) { mic.disabled = true; mic.title = "Not supported"; }
     return;
@@ -759,33 +1030,101 @@ function setupRecognition() {
   rec.lang = state.recognitionLang;
   rec.onstart = () => {
     state.listening = true;
-    $("micBtn").classList.add("listening");
-    $("micBtn").setAttribute("aria-pressed", "true");
-    $("micBtn").querySelector(".mic-label").textContent = "Listening…";
+    const mic = $("micBtn");
+    if (!mic) return;
+    mic.classList.add("listening");
+    mic.setAttribute("aria-pressed", "true");
+    const label = mic.querySelector(".mic-label");
+    if (label) label.textContent = "Listening…";
   };
   rec.onresult = (e) => {
     let transcript = "";
     for (let i = 0; i < e.results.length; i++) {
       transcript += e.results[i][0].transcript;
     }
-    $("transcriptInput").value = transcript;
+    const input = $("transcriptInput");
+    if (input) input.value = transcript;
   };
   rec.onerror = (e) => {
     toast("Mic error: " + (e.error || "unknown"), "error");
   };
   rec.onend = () => {
     state.listening = false;
-    $("micBtn").classList.remove("listening");
-    $("micBtn").setAttribute("aria-pressed", "false");
-    $("micBtn").querySelector(".mic-label").textContent = "Push to Talk";
-    const value = $("transcriptInput").value.trim();
+    const mic = $("micBtn");
+    if (mic) {
+      mic.classList.remove("listening");
+      mic.setAttribute("aria-pressed", "false");
+      const label = mic.querySelector(".mic-label");
+      if (label) label.textContent = "Push to Talk";
+    }
+    const input = $("transcriptInput");
+    const value = input ? input.value.trim() : "";
     if (value) runParse(value);
   };
   state.recognition = rec;
-  if (note) note.textContent = "Tap the mic, speak, then it parses automatically.";
+  updateVoiceNote();
 }
 
-$("micBtn").addEventListener("click", () => {
+// Voices load asynchronously in every browser; refresh the label once they arrive.
+if ("speechSynthesis" in window) {
+  window.speechSynthesis.onvoiceschanged = updateVoiceNote;
+}
+
+/* ------------------------------ Focus trap ------------------------------ */
+
+function trapFocus(container) {
+  if (!container) return;
+  releaseTrap(container);
+  const focusables = container.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  setTimeout(() => { if (!container.hidden) first.focus(); }, 10);
+  container._trap = (e) => {
+    if (e.key !== "Tab") return;
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  container.addEventListener("keydown", container._trap);
+  container._esc = (e) => {
+    if (e.key !== "Escape") return;
+    if (container.id === "disambigBackdrop") closeDisambiguation();
+    else if (container.id === "paymentBackdrop") closePayment();
+    else if (container.id === "tokenBackdrop") closeToken();
+  };
+  container.addEventListener("keydown", container._esc);
+}
+
+function releaseTrap(container) {
+  if (!container) return;
+  if (container._trap) container.removeEventListener("keydown", container._trap);
+  if (container._esc) container.removeEventListener("keydown", container._esc);
+  container._trap = null;
+  container._esc = null;
+}
+
+/* ------------------------------ Toggle icons (inline SVG) ------------------------------ */
+
+const SPEAKER_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3L12 6v12L7 14.5H4z"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5"/><path d="M18.5 7a7 7 0 0 1 0 10"/></svg>';
+const SPEAKER_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3L12 6v12L7 14.5H4z"/><path d="M16 10l5 5"/><path d="M21 10l-5 5"/></svg>';
+const BELL_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 4 1.6 5.6 1.6 5.6H4.4S6 13 6 9z"/><path d="M10 18.5a2.2 2.2 0 0 0 4 0"/></svg>';
+const BELL_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 4 1.6 5.6 1.6 5.6H4.4S6 13 6 9z"/><path d="M10 18.5a2.2 2.2 0 0 0 4 0"/><path d="M4 4l16 16"/></svg>';
+
+function setToggleIcons() {
+  const voice = document.querySelector('.icon-holder[data-icon="voice"]');
+  const chime = document.querySelector('.icon-holder[data-icon="chime"]');
+  if (voice) voice.innerHTML = state.mutedSpeech ? SPEAKER_OFF : SPEAKER_ON;
+  if (chime) chime.innerHTML = state.chimeMuted ? BELL_OFF : BELL_ON;
+}
+
+/* ------------------------------ Event wiring ------------------------------ */
+
+function on(id, event, handler) {
+  const el = $(id);
+  if (el) el.addEventListener(event, handler);
+}
+
+on("micBtn", "click", () => {
   if (!state.recognition) return;
   if (state.listening) {
     try { state.recognition.stop(); } catch (e) {}
@@ -795,122 +1134,104 @@ $("micBtn").addEventListener("click", () => {
   try { state.recognition.start(); } catch (e) { toast("Could not start mic", "error"); }
 });
 
-$("langSelect").addEventListener("change", (e) => {
-  state.recognitionLang = e.target.value;
-  if (state.recognition) state.recognition.lang = state.recognitionLang;
+on("langHi", "click", () => setRecognitionLang("hi-IN"));
+on("langEn", "click", () => setRecognitionLang("en-IN"));
+
+on("parseBtn", "click", () => runParse($("transcriptInput").value));
+on("clearTranscriptBtn", "click", () => {
+  const input = $("transcriptInput");
+  if (input) { input.value = ""; input.focus(); }
+});
+on("transcriptInput", "keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    runParse($("transcriptInput").value);
+  }
 });
 
-/* ------------------------------ Focus trap ------------------------------ */
+on("unknownCloseBtn", "click", hideUnknownAlert);
 
-function trapFocus(container) {
-  const focusables = container.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-  if (focusables.length === 0) return;
-  const first = focusables[0];
-  const last = focusables[focusables.length - 1];
-  setTimeout(() => first.focus(), 10);
-  container._trap = (e) => {
-    if (e.key !== "Tab") return;
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  };
-  container.addEventListener("keydown", container._trap);
-  container._esc = (e) => {
-    if (e.key === "Escape") {
-      if (container.id === "disambigBackdrop") closeDisambiguation();
-      else if (container.id === "paymentBackdrop") closePayment();
-      else if (container.id === "tokenBackdrop") $("tokenBackdrop").hidden = true;
-    }
-  };
-  container.addEventListener("keydown", container._esc);
-}
+on("confirmOrderBtn", "click", openPayment);
+on("orderTypeDineIn", "click", () => setOrderType("DINE_IN"));
+on("orderTypeParcel", "click", () => setOrderType("PARCEL"));
 
-function releaseTrap(container) {
-  if (container._trap) container.removeEventListener("keydown", container._trap);
-  if (container._esc) container.removeEventListener("keydown", container._esc);
-}
+on("disambigCancel", "click", closeDisambiguation);
+on("paymentCancel", "click", closePayment);
+on("payUpiBtn", "click", () => {
+  $("paymentMethods").hidden = true;
+  $("upiView").hidden = false;
+});
+on("payCashBtn", "click", async () => { await submitOrder("CASH"); });
+on("simulateUpiBtn", "click", async () => { await submitOrder("UPI"); });
+on("copyUpiBtn", "click", async () => {
+  try {
+    await navigator.clipboard.writeText($("upiString").textContent);
+    toast("UPI string copied", "success");
+  } catch (e) {
+    toast("Copy not supported in this browser", "error");
+  }
+});
 
-const origCloseDisambig = closeDisambiguation;
-// wrap to release trap
-function closeDisambiguationWrapped() {
-  releaseTrap($("disambigBackdrop"));
-  $("disambigBackdrop").hidden = true;
-}
-// replace references
-window.closeDisambiguation = closeDisambiguationWrapped;
+on("newOrderBtn", "click", () => {
+  closeToken();
+  state.cart = [];
+  state.lastTranscript = "";
+  state.orderType = "DINE_IN";
+  renderCart();
+  renderMenu();
+});
 
-// redefine functions used above by reassigning via const not possible; instead keep originals and add release in closePayment etc.
-function closePaymentWrapped() {
-  releaseTrap($("paymentBackdrop"));
-  $("paymentBackdrop").hidden = true;
-}
-function closeDisambig() {
-  releaseTrap($("disambigBackdrop"));
-  $("disambigBackdrop").hidden = true;
-}
-
-// Rebind modal close buttons to wrapped versions
-$("disambigCancel").addEventListener("click", closeDisambig);
-$("paymentCancel").addEventListener("click", closePaymentWrapped);
-
-// Override the open functions' close calls by monkeypatching globals used in runParse
-// (runParse calls closeDisambiguation; point it to wrapped)
-var closeDisambiguation = closeDisambig;
-
-/* ------------------------------ Event wiring ------------------------------ */
-
-$("parseBtn").addEventListener("click", () => runParse($("transcriptInput").value));
-$("clearTranscriptBtn").addEventListener("click", () => { $("transcriptInput").value = ""; });
-$("confirmOrderBtn").addEventListener("click", openPayment);
-$("orderTypeDineIn").addEventListener("click", () => setOrderType("DINE_IN"));
-$("orderTypeParcel").addEventListener("click", () => setOrderType("PARCEL"));
-
-$("quickCash10").addEventListener("click", async () => {
-  $("quickCash10").disabled = true;
+on("quickCash10", "click", async () => {
+  const btn = $("quickCash10");
+  btn.disabled = true;
   try { await api("POST", "/api/orders/quick-cash", { amount: 10 }); toast("+₹10 walk-up recorded", "success"); }
   catch (e) { toast(e.message, "error"); }
-  finally { $("quickCash10").disabled = false; }
+  finally { btn.disabled = false; }
 });
-$("quickCash20").addEventListener("click", async () => {
-  $("quickCash20").disabled = true;
+on("quickCash20", "click", async () => {
+  const btn = $("quickCash20");
+  btn.disabled = true;
   try { await api("POST", "/api/orders/quick-cash", { amount: 20 }); toast("+₹20 walk-up recorded", "success"); }
   catch (e) { toast(e.message, "error"); }
-  finally { $("quickCash20").disabled = false; }
+  finally { btn.disabled = false; }
 });
 
-$("consentToggle").addEventListener("change", async (e) => {
+on("consentToggle", "change", async (e) => {
   const enabled = e.target.checked;
   try {
     const res = await api("POST", "/api/settings/voice-opt-in", { enabled });
     renderConsent({ voiceDataOptIn: res.voiceDataOptIn, consentedVoiceLogs: res.consentedVoiceLogs });
-    toast(enabled ? "Voice consent enabled" : "Voice consent disabled", "success");
+    toast(enabled ? "Voice consent enabled" : "Voice consent disabled — logs cleared", "success");
   } catch (err) {
     e.target.checked = !enabled;
     toast(err.message, "error");
   }
 });
 
-$("speechMuteToggle").addEventListener("click", () => {
+on("speechMuteToggle", "click", () => {
   state.mutedSpeech = !state.mutedSpeech;
   $("speechMuteToggle").setAttribute("aria-pressed", state.mutedSpeech ? "true" : "false");
-  $("speechMuteToggle").textContent = state.mutedSpeech ? "🔇 Voice" : "🔊 Voice";
+  $("speechMuteToggle").title = state.mutedSpeech ? "Voice replies muted" : "Voice replies on";
+  setToggleIcons();
   try { localStorage.setItem("awaaz.mutedSpeech", state.mutedSpeech ? "1" : "0"); } catch (e) {}
   if (state.mutedSpeech && "speechSynthesis" in window) window.speechSynthesis.cancel();
 });
 
-$("chimeMuteToggle").addEventListener("click", () => {
+on("chimeMuteToggle", "click", () => {
   state.chimeMuted = !state.chimeMuted;
   $("chimeMuteToggle").setAttribute("aria-pressed", state.chimeMuted ? "true" : "false");
-  $("chimeMuteToggle").textContent = state.chimeMuted ? "🔇 Chime" : "🔔 Chime";
+  $("chimeMuteToggle").title = state.chimeMuted ? "Order chime muted" : "Order chime on";
+  setToggleIcons();
   try { localStorage.setItem("awaaz.chimeMuted", state.chimeMuted ? "1" : "0"); } catch (e) {}
 });
 
-// Demo buttons
-$$(".demo-btn").forEach((btn) => {
+// Demo chips
+$$(".demo-chip").forEach((btn) => {
   btn.addEventListener("click", () => {
     const idx = Number(btn.getAttribute("data-demo"));
     const t = DEMO_TRANSCRIPTS[idx];
-    $("transcriptInput").value = t;
-    // Tip for demo 3 if cart empty
+    const input = $("transcriptInput");
+    if (input) input.value = t;
     if (idx === 2 && state.cart.length === 0) {
       toast("Tip: run Demo 1 first so there is a Paneer Momos line to remove.", "amber");
     }
@@ -928,17 +1249,23 @@ async function init() {
     state.chimeMuted = localStorage.getItem("awaaz.chimeMuted") === "1";
   } catch (e) {}
   $("speechMuteToggle").setAttribute("aria-pressed", state.mutedSpeech ? "true" : "false");
-  $("speechMuteToggle").textContent = state.mutedSpeech ? "🔇 Voice" : "🔊 Voice";
   $("chimeMuteToggle").setAttribute("aria-pressed", state.chimeMuted ? "true" : "false");
-  $("chimeMuteToggle").textContent = state.chimeMuted ? "🔇 Chime" : "🔔 Chime";
+  setToggleIcons();
 
   setupRecognition();
+  setRecognitionLang(state.recognitionLang);
 
   try {
     const status = await api("GET", "/api/status");
-    $("keyBanner").innerHTML = `<strong>${escapeHtml(status.aiMode)}</strong> — ${escapeHtml(status.keyStatus)}`;
+    const pill = $("keyBanner");
+    const text = status.keyStatus || "Cloud AI key not set — running built-in offline Hindi/Hinglish voice engine";
+    if (pill) {
+      pill.querySelector(".key-pill-text").textContent = text;
+      pill.title = `${status.aiMode || "offline-hinglish-engine"} — ${text}`;
+    }
   } catch (e) {
-    $("keyBanner").textContent = "Status unavailable";
+    const pill = $("keyBanner");
+    if (pill) pill.querySelector(".key-pill-text").textContent = "Status unavailable";
   }
 
   try {
@@ -962,16 +1289,8 @@ async function init() {
   renderCart();
   connectWs();
 
-  // expose for debugging
-  window.AwaazOrder = { state, runParse };
+  updateVoiceNote();
+  window.AwaazOrder = { state, runParse, openPayment, pickVoice };
 }
 
 document.addEventListener("DOMContentLoaded", init);
-
-// Make openPayment/openDisambig accessible
-window.openPayment = openPayment;
-window.closePayment = closePaymentWrapped;
-
-// Fix closeDisambiguation reference inside openDisambiguation path already uses closeDisambig global
-// Ensure runParse's closeDisambiguation points to wrapped
-// (already reassigned via var above)
