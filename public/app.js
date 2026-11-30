@@ -30,6 +30,7 @@ const state = {
   recognition: null,
   listening: false,
   recognitionLang: "hi-IN",
+  lastAlternatives: [],
   disambigOptions: [],
   selectedCategory: "All",
   pendingOrder: null,
@@ -328,10 +329,10 @@ function escapeAttr(s) { return escapeHtml(s); }
 
 /* ------------------------------ Assistant reply ------------------------------ */
 
-function setAssistant(text) {
+function setAssistant(text, hindiText) {
   const el = $("assistantText");
   if (el) el.textContent = text || "";
-  speak(text);
+  speakBilingual(text, hindiText);
 }
 
 /* ------------------------------ Spoken voice selection ------------------------------ */
@@ -353,10 +354,34 @@ const FEMALE_INDIAN_VOICE_PATTERNS = [
 const MALE_INDIAN_NAME = /hemant|madhur|ravi|prabhat/i;
 const FEMALE_VOICE_NAME = /female|zira|samantha|victoria|karen|moira|tessa|fiona|serena|allison|ava|joanna|salli|kimberly|linda|heather|aria|jenny|sonia|libby|susan/i;
 
-function pickVoice() {
+function speechVoices() {
+  if (!("speechSynthesis" in window)) return [];
+  return window.speechSynthesis.getVoices() || [];
+}
+
+function hasHindiVoice() {
+  return speechVoices().some((v) => String(v.lang || "").toLowerCase().indexOf("hi") === 0);
+}
+
+function pickVoice(preferLang) {
   if (!("speechSynthesis" in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
+  const voices = speechVoices();
   if (!voices.length) return null;
+  if (preferLang) {
+    const wanted = String(preferLang).toLowerCase().replace("_", "-");
+    const matching = voices.filter((v) =>
+      String(v.lang || "").toLowerCase().replace("_", "-").indexOf(wanted) === 0
+    );
+    if (matching.length) {
+      for (const pattern of FEMALE_INDIAN_VOICE_PATTERNS) {
+        const v = matching.find((x) => pattern.test(x.name));
+        if (v) return v;
+      }
+      const femaleMatching = matching.find((v) => !MALE_INDIAN_NAME.test(v.name));
+      if (femaleMatching) return femaleMatching;
+      return matching[0];
+    }
+  }
   for (const pattern of FEMALE_INDIAN_VOICE_PATTERNS) {
     const v = voices.find((x) => pattern.test(x.name));
     if (v) return v;
@@ -389,20 +414,20 @@ function updateVoiceNote() {
     + "then add Hindi (India) or English (India) for a natural Indian female voice.";
 }
 
-function speak(text) {
+function speak(text, preferLang) {
   if (state.mutedSpeech) return;
   if (!("speechSynthesis" in window)) return;
   const t = String(text || "").trim();
   if (!t) return;
   try {
-    window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel(); // stop any previous reply before speaking
     const u = new SpeechSynthesisUtterance(t);
-    const voice = pickVoice();
+    const voice = pickVoice(preferLang);
     if (voice) {
       u.voice = voice;
       u.lang = voice.lang; // never force a language the voice does not support
     } else {
-      u.lang = "en-IN";
+      u.lang = preferLang || "en-IN";
     }
     u.rate = 0.95;
     u.pitch = 1.0;
@@ -411,9 +436,20 @@ function speak(text) {
   } catch (e) { /* ignore */ }
 }
 
+/* Speak the Devanagari reply through a hi-IN voice when one exists, otherwise
+   fall back to the Romanized reply through an Indian English voice. */
+function speakBilingual(textEn, textHi) {
+  if (state.mutedSpeech) return;
+  if (textHi && hasHindiVoice()) {
+    speak(textHi, "hi-IN");
+    return;
+  }
+  speak(textEn, "en-IN");
+}
+
 /* ------------------------------ Parse flow ------------------------------ */
 
-async function runParse(transcript) {
+async function runParse(transcript, alternatives) {
   const t = (transcript || "").trim();
   if (!t) {
     toast("Please type or speak an order first.", "error");
@@ -422,10 +458,13 @@ async function runParse(transcript) {
   const at = $("assistantText");
   if (at) at.textContent = "Parsing…";
   try {
-    const res = await api("POST", "/api/parse-voice", {
-      transcript: t,
-      currentCart: cartToPayload()
-    });
+    const payload = { transcript: t, currentCart: cartToPayload() };
+    const alts = (Array.isArray(alternatives) ? alternatives : [])
+      .map((a) => String(a || "").trim())
+      .filter((a) => a && a !== t)
+      .slice(0, 4);
+    if (alts.length) payload.alternatives = alts;
+    const res = await api("POST", "/api/parse-voice", payload);
     state.cart = (res.updatedCart || []).map((l) => ({ id: l.id, qty: l.qty, portion: l.portion }));
     state.orderType = res.orderType || state.orderType;
     state.lastTranscript = t;
@@ -445,10 +484,10 @@ async function runParse(transcript) {
       hideUnknownAlert();
     }
 
-    setAssistant(res.spokenReply);
+    setAssistant(res.spokenReply, res.spokenReplyHi);
   } catch (err) {
     toast(err.message || "Parse failed", "error");
-    setAssistant("Maaf kijiye, network error. Phir try karein.");
+    setAssistant("Maaf kijiye, network error. Phir try karein.", "माफ़ कीजिए, नेटवर्क में गड़बड़ी है। फिर से कोशिश करें।");
   }
 }
 
@@ -502,7 +541,10 @@ function openDisambiguation() {
     const add = (portion) => {
       adjustCart(item.id, portion, +1);
       closeDisambiguation();
-      setAssistant(`${item.name} cart mein add kar diya.`);
+      setAssistant(
+        `${item.name} cart mein add kar diya.`,
+        `${item.hindiName || item.name} कार्ट में जोड़ दिया।`
+      );
     };
     card.addEventListener("click", (e) => {
       if (e.target && e.target.classList.contains("half-action")) return;
@@ -687,7 +729,11 @@ function showToken(order) {
 
   $("tokenBackdrop").hidden = false;
   trapFocus($("tokenBackdrop"));
-  speak(`Token number ${String(order.token).replace("#", "")}. ${isPaid ? "UPI paid." : "Cash due at counter."}`);
+  const tokenNum = String(order.token).replace("#", "");
+  speakBilingual(
+    `Token number ${tokenNum}. ${isPaid ? "UPI paid." : "Cash due at counter."}`,
+    `टोकन नंबर ${tokenNum}। ${isPaid ? "यूपीआई से भुगतान हो गया।" : "काउंटर पर नकद भुगतान करें।"}`
+  );
 }
 
 /* ------------------------------ QR (deterministic visual) ------------------------------ */
@@ -1027,9 +1073,11 @@ function setupRecognition() {
   const rec = new SR();
   rec.continuous = false;
   rec.interimResults = true;
-  rec.lang = state.recognitionLang;
+  rec.maxAlternatives = 5;
+  rec.lang = state.recognitionLang; // defaults to hi-IN; en-IN stays selectable
   rec.onstart = () => {
     state.listening = true;
+    state.lastAlternatives = [];
     const mic = $("micBtn");
     if (!mic) return;
     mic.classList.add("listening");
@@ -1038,12 +1086,24 @@ function setupRecognition() {
     if (label) label.textContent = "Listening…";
   };
   rec.onresult = (e) => {
-    let transcript = "";
+    let finalTranscript = "";
+    let interimTranscript = "";
+    const alternatives = [];
     for (let i = 0; i < e.results.length; i++) {
-      transcript += e.results[i][0].transcript;
+      const result = e.results[i];
+      if (result.isFinal) {
+        finalTranscript += result[0].transcript;
+        // keep the runner-up hypotheses for server-side best-match scoring
+        for (let j = 1; j < result.length && alternatives.length < 4; j++) {
+          alternatives.push(result[j].transcript);
+        }
+      } else {
+        interimTranscript += result[0].transcript;
+      }
     }
     const input = $("transcriptInput");
-    if (input) input.value = transcript;
+    if (input) input.value = (finalTranscript + interimTranscript).trim(); // live interim text
+    if (finalTranscript) state.lastAlternatives = alternatives;
   };
   rec.onerror = (e) => {
     toast("Mic error: " + (e.error || "unknown"), "error");
@@ -1059,15 +1119,26 @@ function setupRecognition() {
     }
     const input = $("transcriptInput");
     const value = input ? input.value.trim() : "";
-    if (value) runParse(value);
+    if (value) runParse(value, state.lastAlternatives);
   };
   state.recognition = rec;
   updateVoiceNote();
 }
 
-// Voices load asynchronously in every browser; refresh the label once they arrive.
+// Voices load asynchronously in every browser; pull them via getVoices() now and
+// again when onvoiceschanged fires, so Hindi-priority speech can start immediately.
+let voicesLoaded = false;
+function loadVoices() {
+  if (!("speechSynthesis" in window)) return;
+  const voices = speechVoices();
+  if (voices.length && !voicesLoaded) {
+    voicesLoaded = true;
+    updateVoiceNote();
+  }
+}
 if ("speechSynthesis" in window) {
-  window.speechSynthesis.onvoiceschanged = updateVoiceNote;
+  loadVoices();
+  window.speechSynthesis.onvoiceschanged = loadVoices;
 }
 
 /* ------------------------------ Focus trap ------------------------------ */

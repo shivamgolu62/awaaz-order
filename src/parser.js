@@ -3,8 +3,12 @@
 /**
  * Deterministic offline Hindi/Hinglish voice-order parser.
  *
- * Input:  { transcript: string, currentCart?: CartLine[] }
+ * Input:  { transcript: string, currentCart?: CartLine[], alternatives?: string[] }
  * Output: structured order delta (see parseVoiceOrder return value).
+ *
+ * Devanagari speech is pre-normalized (digits, Hindi number/portion/parcel/
+ * dine-in/removal words, nukta variants) and unmatched tokens are fuzzy-matched
+ * (Levenshtein) strictly against menu item names and aliases.
  *
  * No network calls, no API keys, no randomness.
  */
@@ -260,12 +264,64 @@ const DEVANAGARI_DIGITS = "०१२३४५६७८९";
 
 function normalize(text) {
   return String(text == null ? "" : text)
+    .normalize("NFD")
+    .replace(/\u093C/g, "") // strip nukta: मोमोज़ → मोमोज, कॉफ़ी → कॉफी (matches menu aliases)
     .toLowerCase()
     .replace(/[०१२३४५६७८९]/g, (digit) => String(DEVANAGARI_DIGITS.indexOf(digit)))
     .replace(/&/g, " aur ")
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/* Devanagari → Roman map for words the parser already understands.
+   Menu item names are deliberately NOT mapped here: their Devanagari forms
+   (hindiName values in src/menu.js) are matched directly against the
+   Devanagari aliases during alias matching. */
+const HINDI_WORD_MAP = new Map([
+  // Hindi number words 1-6
+  ["एक", "ek"], ["दो", "do"], ["तीन", "teen"], ["चार", "chaar"],
+  ["पाँच", "paanch"], ["पांच", "paanch"], ["छह", "chhe"], ["छे", "chhe"],
+  // portion words: half / full
+  ["आधा", "aadha"], ["आधी", "aadhi"], ["पूरा", "poora"], ["हाफ", "half"], ["फुल", "full"],
+  // parcel words
+  ["पार्सल", "parcel"], ["पैकिंग", "packing"], ["पैकेट", "pack"], ["पैक", "pack"],
+  ["टेकअवे", "takeaway"], ["टेक", "take"], ["अवे", "away"],
+  ["ले", "le"], ["लेके", "leke"], ["जाओ", "jana"], ["जाना", "jana"],
+  // dine-in words
+  ["यहीं", "yahin"], ["यहाँ", "yahan"], ["खाना", "khana"], ["टेबल", "table"],
+  ["बैठकर", "baith ke"], ["बैठके", "baith ke"], ["डाइन", "dine"], ["इन", "in"],
+  // removal words (mapped to phrases REMOVE_RE already knows)
+  ["हटा", "hata"], ["हटाओ", "hatao"], ["हटाना", "hata"], ["हटाने", "hata"],
+  ["निकाल", "nikal"], ["निकालो", "nikalo"], ["निकालें", "nikalo"],
+  ["रद्द", "cancel"], ["नहीं", "nahi"], ["चाहिए", "chahiye"], ["मत", "mat"],
+  ["भेजो", "bhejo"], ["भेज", "bhej"], ["भेजना", "bhejna"], ["कम", "kam"],
+  // common polite fillers so quantity windows stay clean
+  ["भैया", "bhaiya"], ["भाई", "bhai"], ["सर", "sir"], ["मैडम", "madam"], ["जी", "ji"],
+  ["कृपया", "please"], ["मुझे", "mujhe"], ["हमें", "hum"], ["हम", "hum"],
+  ["देना", "dena"], ["दीजिए", "dijiye"], ["दे", "de"], ["दें", "de"], ["करो", "karo"],
+  ["कर", "kar"], ["और", "aur"], ["प्लेट", "plate"], ["में", "mein"],
+  ["का", "ka"], ["की", "ki"], ["के", "ke"], ["को", "ko"], ["से", "se"], ["पर", "par"],
+  ["है", "hai"], ["हैं", "hai"], ["हाँ", "haan"], ["हम्म", "hmm"], ["ओके", "okay"],
+  ["क्या", "kya"], ["कौन", "kaun"], ["कौनसा", "kaunsa"], ["जल्दी", "jaldi"],
+  ["गरम", "garam"], ["गर्म", "garam"], ["ताजा", "fresh"],
+  ["ठीक", "theek"], ["अच्छा", "achha"], ["बिल्कुल", "bilkul"], ["बस", "bas"],
+  ["टोटल", "total"], ["बिल", "bill"], ["रुपये", "rupaye"], ["रुपए", "rupaye"],
+  ["कैश", "cash"], ["यूपीआई", "upi"]
+]);
+
+/* Maps Devanagari speech to the Roman tokens the parser understands, one word
+   at a time, so Devanagari numbers/portions/parcel/dine-in/removal words flow
+   through the exact same pipeline as their Romanized equivalents. */
+function preNormalize(text) {
+  let s = String(text == null ? "" : text);
+  if (!s) return s;
+  s = s.normalize("NFD").replace(/\u093C/g, "");
+  s = s.replace(/[\p{L}\p{M}]+/gu, (word) => {
+    const mapped = HINDI_WORD_MAP.get(word);
+    return mapped || word;
+  });
+  return s;
 }
 
 function isWordChar(char) {
@@ -292,7 +348,12 @@ function rangeOverlaps(ranges, start, end) {
 
 const ALIAS_INDEX = [];
 for (const item of MENU) {
-  for (const alias of item.aliases) {
+  // Every hindiName is already listed in aliases, but index it explicitly so a
+  // future menu edit cannot silently drop Devanagari matching.
+  const aliasSources = item.aliases.includes(item.hindiName)
+    ? item.aliases
+    : [...item.aliases, item.hindiName];
+  for (const alias of aliasSources) {
     const normalizedAlias = normalize(alias);
     if (normalizedAlias) ALIAS_INDEX.push({ itemId: item.id, alias: normalizedAlias });
   }
@@ -310,6 +371,84 @@ for (const item of MENU) {
     const words = normalize(source).match(/[\p{L}\p{M}\p{N}]+/gu) || [];
     for (const word of words) addIndexToken(word, item.id);
   }
+}
+
+/* ---------- Fuzzy (Levenshtein) matching, strictly against menu words ----------
+   Speech-to-text often misspells item names ("chowmine", "momoz" → "momojs").
+   Unmatched tokens are compared to menu item name/alias words only: short
+   tokens (4-5 chars) tolerate distance 1, longer tokens tolerate distance 2.
+   Stopwords, soft-blocklisted words and short words are never candidates, so
+   unrelated foods never match. */
+
+const FUZZY_MIN_TOKEN_LENGTH = 4;
+
+function levenshteinWithin(a, b, max) {
+  if (a === b) return 0;
+  const aLen = a.length;
+  const bLen = b.length;
+  if (Math.abs(aLen - bLen) > max) return max + 1;
+  let prev = new Array(bLen + 1);
+  let curr = new Array(bLen + 1);
+  for (let j = 0; j <= bLen; j += 1) prev[j] = j;
+  for (let i = 1; i <= aLen; i += 1) {
+    curr[0] = i;
+    let rowMin = i;
+    const aChar = a[i - 1];
+    for (let j = 1; j <= bLen; j += 1) {
+      const cost = aChar === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > max) return max + 1;
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+  return prev[bLen];
+}
+
+const FUZZY_WORD_INDEX = [];
+for (const item of MENU) {
+  for (const source of [item.name, item.hindiName, ...item.aliases]) {
+    const words = normalize(source).match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    for (const word of words) {
+      if (word.length < FUZZY_MIN_TOKEN_LENGTH) continue;
+      if (STOPWORDS.has(word) || SOFT_BLOCKLIST.has(word)) continue;
+      let entry = FUZZY_WORD_INDEX.find((candidate) => candidate.word === word);
+      if (!entry) {
+        entry = { word, itemIds: new Set() };
+        FUZZY_WORD_INDEX.push(entry);
+      }
+      entry.itemIds.add(item.id);
+    }
+  }
+}
+
+const FUZZY_CACHE = new Map();
+const FUZZY_CACHE_LIMIT = 1000;
+
+/* Returns the set of item ids whose words sit at the minimal Levenshtein
+   distance from the token (within the allowed budget), or null. */
+function fuzzyMatchItems(token) {
+  const cached = FUZZY_CACHE.get(token);
+  if (cached !== undefined) return cached;
+  const max = token.length >= 6 ? 2 : 1;
+  let bestDistance = max + 1;
+  let itemIds = null;
+  for (const entry of FUZZY_WORD_INDEX) {
+    const distance = levenshteinWithin(token, entry.word, max);
+    if (distance > max) continue;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      itemIds = new Set(entry.itemIds);
+    } else if (distance === bestDistance) {
+      if (!itemIds) itemIds = new Set(entry.itemIds);
+      else for (const id of entry.itemIds) itemIds.add(id);
+    }
+  }
+  if (FUZZY_CACHE.size >= FUZZY_CACHE_LIMIT) FUZZY_CACHE.clear();
+  FUZZY_CACHE.set(token, itemIds);
+  return itemIds;
 }
 
 function findAliasMatches(text) {
@@ -503,6 +642,41 @@ function choicePrompt(items) {
     .join(", ")} ya ${items[items.length - 1].name}?`;
 }
 
+/* ---------- Devanagari (Hindi) twins of every spoken reply ---------- */
+
+function qtyWordHi(qty) {
+  const words = ["", "एक", "दो", "तीन", "चार", "पाँच", "छह"];
+  return words[qty] || String(qty);
+}
+
+function portionLabelHi(line) {
+  if (line.portion !== "half") return "";
+  return line.category === "Beverages" ? "आधा " : "आधी प्लेट ";
+}
+
+function cartSummaryHi(cart) {
+  return cart
+    .map((line) => `${qtyWordHi(line.qty)} ${portionLabelHi(line)}${line.hindiName || line.name}`)
+    .join(" और ");
+}
+
+function hindiFormatList(items) {
+  if (items.length <= 1) return items[0] || "";
+  if (items.length === 2) return `${items[0]} और ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} और ${items[items.length - 1]}`;
+}
+
+function hindiChoicePrompt(items) {
+  const names = items.map((item) => item.hindiName || item.name);
+  if (names.length === 2) return `${names[0]} या ${names[1]}?`;
+  return `${names.slice(0, -1).join(", ")} या ${names[names.length - 1]}?`;
+}
+
+function hindiNameFor(name) {
+  const item = MENU.find((entry) => entry.name === name);
+  return (item && item.hindiName) || name;
+}
+
 function titleCase(value) {
   return String(value)
     .split(" ")
@@ -516,9 +690,13 @@ function capitalize(value) {
 
 function buildConfirmation(cart, totalAmount, orderType) {
   const prefix = orderType === "PARCEL" ? "parcel ke liye " : "";
-  return capitalize(
-    `${prefix}${cartSummary(cart)}, total ${totalAmount} rupaye. Check karke confirm dabayein.`
-  );
+  const prefixHi = orderType === "PARCEL" ? "पार्सल के लिए " : "";
+  return {
+    en: capitalize(
+      `${prefix}${cartSummary(cart)}, total ${totalAmount} rupaye. Check karke confirm dabayein.`
+    ),
+    hi: `${prefixHi}${cartSummaryHi(cart)}, कुल ${totalAmount} रुपये। जाँच करके कन्फ़र्म दबाइए।`
+  };
 }
 
 function applyRemoval(cart, itemId, qty, portionFilter) {
@@ -563,30 +741,50 @@ function handleRemoval(context) {
   const totalAmount = sumCart(updatedCart);
   const needsDisambiguation = vagueItems.length > 1;
   const unknownList = formatList(unknownItems.map(titleCase));
+  const unknownListHi = hindiFormatList(unknownItems);
   let spokenReply;
+  let spokenReplyHi;
 
   if (removedItems.length) {
     const summary = removedItems
       .map((line) => `${qtyWord(line.qty)} ${portionLabel(line)}${line.name}`)
       .join(" aur ");
+    const summaryHi = removedItems
+      .map((line) => `${qtyWordHi(line.qty)} ${portionLabelHi(line)}${line.hindiName || line.name}`)
+      .join(" और ");
     const removedQty = removedItems.reduce((sum, line) => sum + line.qty, 0);
     spokenReply = `Theek hai, ${summary} ${removedQty > 1 ? "hata diye" : "hata diya"}.`;
-    if (updatedCart.length) spokenReply += ` Ab total ${totalAmount} rupaye.`;
-    else spokenReply += " Cart ab khali hai.";
+    spokenReplyHi = `ठीक है, ${summaryHi} ${removedQty > 1 ? "हटा दिए" : "हटा दिया"}।`;
+    if (updatedCart.length) {
+      spokenReply += ` Ab total ${totalAmount} rupaye.`;
+      spokenReplyHi += ` अब कुल ${totalAmount} रुपये।`;
+    } else {
+      spokenReply += " Cart ab khali hai.";
+      spokenReplyHi += " कार्ट अब खाली है।";
+    }
     if (needsDisambiguation) {
       spokenReply += ` ${choicePrompt(vagueItems)} Kaunsa item hatana hai?`;
+      spokenReplyHi += ` ${hindiChoicePrompt(vagueItems)} कौन सा आइटम हटाना है?`;
     } else if (unknownItems.length) {
       spokenReply += ` ${unknownList} hamare menu mein nahi hai.`;
+      spokenReplyHi += ` ${unknownListHi} हमारे मेन्यू में नहीं है।`;
     }
   } else if (needsDisambiguation) {
     spokenReply = `${choicePrompt(vagueItems)} Kaunsa item hatana hai?`;
+    spokenReplyHi = `${hindiChoicePrompt(vagueItems)} कौन सा आइटम हटाना है?`;
   } else if (unknownItems.length) {
     spokenReply = `${unknownList} hamare menu mein nahi hai.`;
+    spokenReplyHi = `${unknownListHi} हमारे मेन्यू में नहीं है।`;
   } else if (missing.length) {
     spokenReply = `Cart mein ${formatList(missing)} nahi mila.`;
-    if (updatedCart.length) spokenReply += ` Abhi total ${totalAmount} rupaye.`;
+    spokenReplyHi = `कार्ट में ${hindiFormatList(missing.map(hindiNameFor))} नहीं मिला।`;
+    if (updatedCart.length) {
+      spokenReply += ` Abhi total ${totalAmount} rupaye.`;
+      spokenReplyHi += ` अभी कुल ${totalAmount} रुपये।`;
+    }
   } else {
     spokenReply = "Kya hatana hai? Item ka naam bataiye.";
+    spokenReplyHi = "क्या हटाना है? आइटम का नाम बताइए।";
   }
 
   let confidence = 0.2;
@@ -605,13 +803,13 @@ function handleRemoval(context) {
     disambiguationOptions: needsDisambiguation ? vagueItems : [],
     unknownItems,
     spokenReply,
+    spokenReplyHi,
     confidence
   };
 }
 
-function parseVoiceOrder(input = {}) {
-  const transcript = typeof input.transcript === "string" ? input.transcript : "";
-  const updatedCart = normalizeCart(input.currentCart);
+function parseTranscriptOnce(transcript, currentCartInput) {
+  const updatedCart = normalizeCart(currentCartInput);
   const base = {
     updatedCart,
     addedItems: [],
@@ -622,12 +820,17 @@ function parseVoiceOrder(input = {}) {
     disambiguationOptions: [],
     unknownItems: [],
     spokenReply: "",
+    spokenReplyHi: "",
     confidence: 0.05
   };
 
-  const text = normalize(transcript);
+  const text = normalize(preNormalize(transcript));
   if (!text) {
-    return { ...base, spokenReply: "Kuch sunai nahi diya. Phir se boliye." };
+    return {
+      ...base,
+      spokenReply: "Kuch sunai nahi diya. Phir se boliye.",
+      spokenReplyHi: "कुछ सुनाई नहीं दिया। फिर से बोलिए।"
+    };
   }
 
   const orderType = detectOrderType(text);
@@ -648,13 +851,20 @@ function parseVoiceOrder(input = {}) {
     if (rangeOverlaps(fullMatches, token.start, token.end)) continue;
     if (rangeOverlaps(unknownRanges, token.start, token.end)) continue;
 
-    const itemIds = TOKEN_INDEX.get(token.value);
-    if (!itemIds) continue;
+    let itemIds = TOKEN_INDEX.get(token.value);
+    let kind = "soft";
+    if (!itemIds) {
+      // No exact token hit — try a fuzzy menu-word match (speech-to-text typos).
+      if (token.value.length < FUZZY_MIN_TOKEN_LENGTH) continue;
+      itemIds = fuzzyMatchItems(token.value);
+      if (!itemIds) continue;
+      kind = "fuzzy";
+    }
 
     if (itemIds.size === 1) {
       const [itemId] = itemIds;
       if (!fullItemIds.has(itemId)) {
-        softCandidates.push({ itemId, start: token.start, end: token.end, kind: "soft" });
+        softCandidates.push({ itemId, start: token.start, end: token.end, kind });
       }
     } else if (itemIds.size > 1) {
       vagueRanges.push({ start: token.start, end: token.end });
@@ -730,37 +940,55 @@ function parseVoiceOrder(input = {}) {
   const totalAmount = sumCart(updatedCart);
   const needsDisambiguation = vagueItems.length > 1;
   const unknownList = formatList(unknownItems.map(titleCase));
+  const unknownListHi = hindiFormatList(unknownItems);
   let spokenReply;
+  let spokenReplyHi;
 
   if (needsDisambiguation) {
     const prompt = choicePrompt(vagueItems);
+    const promptHi = hindiChoicePrompt(vagueItems);
     const leadParts = [];
-    if (addedItems.length) leadParts.push(`${formatList(addedItems.map((line) => line.name))} add kar diya.`);
-    if (unknownItems.length) leadParts.push(`${unknownList} hamare menu mein nahi hai.`);
+    const leadPartsHi = [];
+    if (addedItems.length) {
+      leadParts.push(`${formatList(addedItems.map((line) => line.name))} add kar diya.`);
+      leadPartsHi.push(
+        `${hindiFormatList(addedItems.map((line) => line.hindiName || line.name))} जोड़ दिया।`
+      );
+    }
+    if (unknownItems.length) {
+      leadParts.push(`${unknownList} hamare menu mein nahi hai.`);
+      leadPartsHi.push(`${unknownListHi} हमारे मेन्यू में नहीं है।`);
+    }
     const lead = leadParts.join(" ");
+    const leadHi = leadPartsHi.join(" ");
     spokenReply = lead ? `${lead} ${prompt} Kaunsa item chahiye?` : `${prompt} Kaunsa item chahiye?`;
+    spokenReplyHi = leadHi ? `${leadHi} ${promptHi} कौन सा आइटम चाहिए?` : `${promptHi} कौन सा आइटम चाहिए?`;
   } else if (unknownItems.length) {
     if (addedItems.length) {
-      spokenReply = `${unknownList} hamare menu mein nahi hai. ${buildConfirmation(
-        updatedCart,
-        totalAmount,
-        orderType
-      )}`;
+      const confirmation = buildConfirmation(updatedCart, totalAmount, orderType);
+      spokenReply = `${unknownList} hamare menu mein nahi hai. ${confirmation.en}`;
+      spokenReplyHi = `${unknownListHi} हमारे मेन्यू में नहीं है। ${confirmation.hi}`;
     } else {
       spokenReply = `Sorry, ${unknownList} hamare menu mein nahi hai. Momos, rolls, chaat, chowmein ya chai try karein?`;
+      spokenReplyHi = `क्षमा करें, ${unknownListHi} हमारे मेन्यू में नहीं है। मोमोज़, रोल, चाट, चाउमीन या चाय आज़माइए?`;
     }
   } else if (addedItems.length) {
-    spokenReply = buildConfirmation(updatedCart, totalAmount, orderType);
+    const confirmation = buildConfirmation(updatedCart, totalAmount, orderType);
+    spokenReply = confirmation.en;
+    spokenReplyHi = confirmation.hi;
   } else {
     spokenReply = "Maaf kijiye, samajh nahi aaya. Momos, roll, chaat, chai ya kuch aur boliye.";
+    spokenReplyHi = "माफ़ कीजिए, समझ नहीं आया। मोमोज़, रोल, चाट, चाय या कुछ और बोलिए।";
   }
 
   const explicitQtyCount = matchDetails.filter((match) => match.explicitQty).length;
+  const fuzzyCount = softMatches.filter((match) => match.kind === "fuzzy").length;
   let confidence = 0.5;
   if (addedItems.length) confidence += 0.3;
   if (matchDetails.length > 0 && explicitQtyCount === matchDetails.length) confidence += 0.1;
   if (orderType) confidence += 0.05;
   if (softMatches.length) confidence -= 0.05;
+  if (fuzzyCount) confidence -= 0.05;
   if (needsDisambiguation) confidence -= 0.2;
   if (unknownItems.length) confidence -= 0.1;
   if (!addedItems.length && !needsDisambiguation && !unknownItems.length) confidence = 0.15;
@@ -776,8 +1004,50 @@ function parseVoiceOrder(input = {}) {
     disambiguationOptions: needsDisambiguation ? vagueItems : [],
     unknownItems,
     spokenReply,
+    spokenReplyHi,
     confidence
   };
+}
+
+/* Menu-match confidence used to pick between speech-recognition candidates:
+   the parser's own confidence plus a bonus when the cart actually changed and
+   a penalty for every unknown item. */
+function scoreParseResult(result) {
+  if (!result) return -1;
+  let score = result.confidence;
+  if ((result.addedItems && result.addedItems.length) ||
+      (result.removedItems && result.removedItems.length)) {
+    score += 0.15;
+  }
+  if (result.unknownItems && result.unknownItems.length) {
+    score -= 0.1 * result.unknownItems.length;
+  }
+  return score;
+}
+
+function parseVoiceOrder(input = {}) {
+  const transcript = typeof input.transcript === "string" ? input.transcript : "";
+  const alternatives = Array.isArray(input.alternatives)
+    ? input.alternatives
+        .filter((alt) => typeof alt === "string" && alt.trim())
+        .slice(0, 5)
+    : [];
+  const currentCart = Array.isArray(input.currentCart) ? input.currentCart : [];
+
+  // The transcript is always candidate #0, so ties keep the caller's text;
+  // with no alternatives this is exactly the single-transcript parse.
+  const candidates = [transcript, ...alternatives];
+  let best = null;
+  let bestScore = -Infinity;
+  for (const candidate of candidates) {
+    const result = parseTranscriptOnce(candidate, currentCart);
+    const score = scoreParseResult(result);
+    if (best === null || score > bestScore) {
+      best = result;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 module.exports = { parseVoiceOrder };

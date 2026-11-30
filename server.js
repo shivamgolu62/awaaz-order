@@ -85,9 +85,19 @@ app.post("/api/parse-voice", (req, res) => {
   if (body.currentCart !== undefined && !Array.isArray(body.currentCart)) {
     return sendError(res, 400, "currentCart must be an array");
   }
+  let alternatives = [];
+  if (body.alternatives !== undefined && body.alternatives !== null) {
+    if (!Array.isArray(body.alternatives)) {
+      return sendError(res, 400, "alternatives must be an array of strings");
+    }
+    alternatives = body.alternatives
+      .filter((alt) => typeof alt === "string" && alt.trim())
+      .slice(0, 5);
+  }
 
   const result = parseVoiceOrder({
     transcript: body.transcript,
+    alternatives,
     currentCart: body.currentCart || []
   });
   res.json({ ok: true, ...result });

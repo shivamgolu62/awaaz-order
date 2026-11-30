@@ -16,7 +16,8 @@ function describe(result) {
     disambiguationOptions: result.disambiguationOptions.map((item) => item.name),
     unknownItems: result.unknownItems,
     confidence: result.confidence,
-    spokenReply: result.spokenReply
+    spokenReply: result.spokenReply,
+    spokenReplyHi: result.spokenReplyHi
   };
 }
 
@@ -33,6 +34,26 @@ function runCase(name, transcript, currentCart, assertions) {
     failures.push({ name, message: error.message });
     console.error(`\n[FAIL] ${name}`);
     console.error(`  transcript: "${transcript}"`);
+    console.error(`  error: ${error.message}`);
+    return null;
+  }
+}
+
+function runCaseWithAlternatives(name, transcript, alternatives, currentCart, assertions) {
+  try {
+    const result = parseVoiceOrder({ transcript, alternatives, currentCart });
+    assertions(result);
+    passed += 1;
+    console.log(`\n[PASS] ${name}`);
+    console.log(`  transcript: "${transcript}"`);
+    console.log(`  alternatives: ${JSON.stringify(alternatives)}`);
+    console.log(`  result: ${JSON.stringify(describe(result))}`);
+    return result;
+  } catch (error) {
+    failures.push({ name, message: error.message });
+    console.error(`\n[FAIL] ${name}`);
+    console.error(`  transcript: "${transcript}"`);
+    console.error(`  alternatives: ${JSON.stringify(alternatives)}`);
     console.error(`  error: ${error.message}`);
     return null;
   }
@@ -214,6 +235,89 @@ runCase("Clear removal plus vague removal removes the clear item and asks", "Sam
   assert.match(result.spokenReply, /hata diya/);
   assert.match(result.spokenReply, /Kaunsa item hatana hai/);
 });
+
+// Devanagari input: Hindi number words, portion words, parcel word, nukta
+// variants (मोमोज़) and Devanagari menu names, plus a Devanagari spoken reply.
+const devanagariCase = runCase(
+  "Full Devanagari order with Hindi numbers and portions",
+  "भैया दो आधी प्लेट पनीर मोमोज़ और एक मसाला चाय पार्सल कर दो",
+  [],
+  (result) => {
+    const momos = result.updatedCart.find((line) => line.id === "paneer-momos");
+    const chai = result.updatedCart.find((line) => line.id === "masala-chai");
+    assert.ok(momos, "Paneer Momos should be recognized from Devanagari input");
+    assert.equal(momos.qty, 2);
+    assert.equal(momos.portion, "half");
+    assert.equal(momos.unitPrice, 60);
+    assert.ok(chai, "Masala Chai should be recognized from Devanagari input");
+    assert.equal(chai.qty, 1);
+    assert.equal(result.orderType, "PARCEL");
+    assert.equal(result.totalAmount, 140);
+    assert.equal(result.needsDisambiguation, false);
+    assert.deepEqual(result.unknownItems, []);
+    assert.ok(result.spokenReplyHi, "Devanagari spoken reply should be present");
+    assert.match(result.spokenReplyHi, /पनीर मोमोज/);
+    assert.match(result.spokenReplyHi, /140/);
+    assert.match(result.spokenReplyHi, /रुपये/);
+  }
+);
+
+// Mixed Hindi-English input: Devanagari numbers and dine-in word with Latin
+// item names.
+runCase(
+  "Mixed Devanagari and English order",
+  "एक samosa और दो pani puri यहीं खाना",
+  [],
+  (result) => {
+    const samosa = result.updatedCart.find((line) => line.id === "samosa");
+    const paniPuri = result.updatedCart.find((line) => line.id === "pani-puri");
+    assert.ok(samosa, "Samosa should be recognized");
+    assert.equal(samosa.qty, 1);
+    assert.ok(paniPuri, "Pani Puri should be recognized");
+    assert.equal(paniPuri.qty, 2);
+    assert.equal(result.orderType, "DINE_IN");
+    assert.equal(result.totalAmount, 105);
+    assert.equal(result.needsDisambiguation, false);
+    assert.ok(result.spokenReplyHi, "Devanagari spoken reply should be present");
+    assert.match(result.spokenReplyHi, /105/);
+  }
+);
+
+// Devanagari item removal from an existing cart, with a Devanagari reply.
+runCase(
+  "Devanagari removal removes the item and replies in Devanagari",
+  "पनीर मोमोज़ हटा दो",
+  devanagariCase ? structuredClone(devanagariCase.updatedCart) : [],
+  (result) => {
+    assert.equal(result.removedItems.length, 1);
+    assert.equal(result.removedItems[0].id, "paneer-momos");
+    assert.equal(result.removedItems[0].qty, 2);
+    assert.equal(result.addedItems.length, 0);
+    assert.equal(result.updatedCart.length, 1);
+    assert.equal(result.updatedCart[0].id, "masala-chai");
+    assert.equal(result.totalAmount, 20);
+    assert.match(result.spokenReply, /hata/);
+    assert.match(result.spokenReplyHi, /हटा/);
+    assert.match(result.spokenReplyHi, /20/);
+  }
+);
+
+// Speech-recognition alternatives: the strongest menu-match candidate wins,
+// even when it is not the first alternative and the primary is ambiguous.
+runCaseWithAlternatives(
+  "Alternatives fallback selects the strongest menu match",
+  "Bhaiya ek paneer mamoz dena",
+  ["Bhaiya ek paneer momojs dena", "Bhaiya ek paneer momos dena"],
+  [],
+  (result) => {
+    assert.equal(result.needsDisambiguation, false);
+    assert.equal(result.addedItems.length, 1);
+    assert.equal(result.addedItems[0].id, "paneer-momos");
+    assert.equal(result.addedItems[0].qty, 1);
+    assert.equal(result.addedItems[0].unitPrice, 100);
+    assert.equal(result.totalAmount, 100);
+  }
+);
 
 console.log("\n===============================");
 if (failures.length) {
