@@ -4,10 +4,10 @@
 
 ---
 
-## 🚀 One-Command Start (Docker)
+## 🚀 One-Command Start (Node)
 
 ```bash
-docker compose up --build
+npm install && npm start
 ```
 
 Then open **http://localhost:3000** — the Split-Screen UI loads instantly.
@@ -50,9 +50,6 @@ Then open **http://localhost:3000** — the Split-Screen UI loads instantly.
 
 ```
 Awaaz-Order/
-├── Dockerfile
-├── docker-compose.yml
-├── .dockerignore
 ├── .env.example
 ├── .gitignore
 ├── package.json
@@ -60,15 +57,29 @@ Awaaz-Order/
 ├── server.js
 ├── README.md
 ├── src/
-│   ├── menu.js      # 16 items, price helpers
-│   ├── parser.js    # offline Hinglish parser
-│   └── store.js     # in-memory orders, tokens, stats, consent
+│   ├── menu.js             # 16 items, price helpers
+│   ├── parser.js           # parseVoiceOrder: candidate scoring, cart flow
+│   ├── parser-lexicon.js   # word lists, number/portion vocab, intent regexes
+│   ├── parser-text.js      # Devanagari normalization, Hindi→Roman mapping
+│   ├── parser-match.js     # alias index + Levenshtein fuzzy menu matching
+│   ├── parser-cart.js      # cart-line construction, merging, totals
+│   ├── parser-reply.js     # spokenReply (Roman) + spokenReplyHi (Devanagari)
+│   ├── parser-removal.js   # removal flow + bilingual removal replies
+│   └── store.js            # in-memory orders, tokens, stats, consent
 ├── public/
-│   ├── index.html   # single shell for split/customer/vendor
-│   ├── styles.css   # high-contrast, responsive, no external fonts
-│   └── app.js       # vanilla JS: voice, cart, WS, modals, vendor board
-└── test-*.js        # parser + server verification (npm test)
+│   ├── index.html          # single shell for split/customer/vendor
+│   ├── styles.css          # tokens + kiosk base (ordered cascade)
+│   ├── styles-part2.css    # menu, cart, checkout edge
+│   ├── styles-part3.css    # KDS board, buttons, order tickets
+│   ├── styles-part4.css    # modals, toasts, focus, responsive
+│   ├── app.js              # state, utils, kiosk rendering (ordered scripts)
+│   ├── app-part2.js        # voice replies, parse flow, payment, QR
+│   ├── app-part3.js        # vendor board, WebSocket, speech recognition
+│   └── app-part4.js        # event wiring, init
+└── test-*.js               # parser + server verification (npm test)
 ```
+
+> Every source file is kept under 500 lines. `package-lock.json` is npm-generated and minified (regenerates expanded on `npm install`).
 
 ---
 
@@ -109,7 +120,7 @@ Awaaz-Order/
 | --- | --- | --- |
 | GET | `/api/status` | Service, AI mode, key status |
 | GET | `/api/menu` | 16 menu items |
-| POST | `/api/parse-voice` | Parse `{ transcript, currentCart }` |
+| POST | `/api/parse-voice` | Parse `{ transcript, currentCart, alternatives? }` → `spokenReply` + `spokenReplyHi` |
 | GET | `/api/state` | Orders, stats, consent, voice logs |
 | POST | `/api/orders` | Create order (`items`, `orderType`, `paymentMethod`, optional `transcript`) |
 | POST | `/api/orders/:id/mark-paid` | Turn `CASH_DUE` into `PAID` |
@@ -131,7 +142,7 @@ Awaaz-Order/
 | 4 | `Bhaiya ek paneer dena` | **Disambiguation** → Paneer Momos vs Paneer Roll (no guess) |
 | 5 | `Ek pizza aur burger dena` | **Unknown items** alert, cart untouched, polite Hinglish reply |
 
-Run `npm test` → `ALL PARSER TESTS PASSED (14 cases, 0 failures)` + `ALL SERVER TESTS PASSED (24 cases, 0 failures)`.
+Run `npm test` → `ALL PARSER TESTS PASSED (18 cases, 0 failures)` + `ALL SERVER TESTS PASSED (24 cases, 0 failures)`.
 
 ---
 
@@ -193,27 +204,15 @@ Run `npm test` → `ALL PARSER TESTS PASSED (14 cases, 0 failures)` + `ALL SERVE
 
 ---
 
-## Docker Files
-
-| File | Purpose |
-|------|---------|
-| `Dockerfile` | `node:20-alpine`, `npm ci --omit=dev`, copies `server.js`, `src/`, `public/`, `EXPOSE 3000`, `CMD ["node","server.js"]` |
-| `docker-compose.yml` | Service `awaaz-order`, `ports: ["3000:3000"]`, `environment: [PORT=3000, OPTIONAL_LLM_API_KEY=${OPTIONAL_LLM_API_KEY:-}]`, `restart: unless-stopped` — **no `env_file`** |
-| `.dockerignore` | Excludes `node_modules`, `.git`, `.env*`, `*.log`, temp files |
-| `.env.example` | Documents `OPTIONAL_LLM_API_KEY=` (empty = offline mode) |
-
----
-
 ## Hackathon Compliance Checklist
 
-- [x] Single command start: `docker compose up --build`
+- [x] Single command start: `npm install && npm start`
 - [x] No `.env` file required (`.env` in `.gitignore`, not in repo)
-- [x] No `env_file` in docker-compose.yml (uses `${VAR:-}` defaults)
-- [x] Port 3000 exposed and mapped
 - [x] `http://localhost:3000` loads full Split-Screen UI immediately
 - [x] All backend tests pass (`npm test` → 0 failures)
 - [x] Frontend works offline (no CDN, no build step)
 - [x] Zero-Key mode documented and verified
+- [x] Modern premium UI (semantic tokens, ticket numerals, WCAG-checked focus/contrast)
 
 ---
 

@@ -3,8 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Awaaz-Order — voice-driven dual-display ordering for Indian street-food stalls. Speak in Hindi or Hinglish, track order tokens, verify UPI payments." />
   <title>Awaaz-Order</title>
+  <!-- Ordered stylesheets (cascade order preserved; single stylesheet split per file-size budget). -->
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles-part2.css" />
+  <link rel="stylesheet" href="/styles-part3.css" />
+  <link rel="stylesheet" href="/styles-part4.css" />
 </head>
 <body class="view-split" data-view="split">
 
@@ -75,7 +80,7 @@
               <h2 id="voiceHeroTitle" class="sr-only">Voice ordering</h2>
 
               <div class="mic-stage">
-                <button id="micBtn" class="mic-btn" type="button" aria-pressed="false" aria-label="Push to talk">
+                <button id="micBtn" class="mic-btn" type="button" aria-pressed="false" aria-label="Push to Talk">
                   <span class="mic-ripple" aria-hidden="true"></span>
                   <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
                   <span class="mic-icon" aria-hidden="true">
@@ -253,7 +258,7 @@
                 <span class="drawer-head">
                   <span class="drawer-title" id="consentTitle">Optional AI Voice Training Consent (Strict Vendor Opt-In)</span>
                   <label class="switch" for="consentToggle" onclick="event.stopPropagation()">
-                    <input type="checkbox" id="consentToggle" aria-checked="false" />
+                    <input type="checkbox" id="consentToggle" aria-checked="false" aria-labelledby="consentTitle" />
                     <span class="slider" aria-hidden="true"></span>
                   </label>
                 </span>
@@ -337,6 +342,10 @@
 
   <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
+  <!-- Ordered classic scripts sharing global scope (single original app.js, split per file-size budget). -->
   <script src="/app.js" defer></script>
+  <script src="/app-part2.js" defer></script>
+  <script src="/app-part3.js" defer></script>
+  <script src="/app-part4.js" defer></script>
 </body>
 </html>

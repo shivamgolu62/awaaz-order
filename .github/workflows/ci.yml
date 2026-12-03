@@ -27,19 +27,3 @@ jobs:
       - name: Check syntax
         run: node --check public/app.js
 
-  docker:
-    runs-on: ubuntu-latest
-    needs: test
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build Docker image
-        run: docker compose build
-
-      - name: Test container starts
-        run: |
-          docker compose up -d
-          sleep 5
-          curl -fsS http://localhost:3000/ | grep -q "Awaaz-Order"
-          curl -fsS http://localhost:3000/api/status | grep -q "offline-hinglish-engine"
-          docker compose down
